@@ -13,11 +13,10 @@ const MAX_SUPPRESSED = 1_000_000;
 const token = (value?: string) => value && /^[a-z0-9_.-]{1,64}$/i.test(value) ? value.toLowerCase() : 'unknown';
 
 /**
- * Only known transient failures are budgeted. Unknown/protocol/product faults
- * retain every event until they can be classified, rather than hiding defects.
- * This budget is per running process, not a claim about organization quotas.
+ * Bounded per-process window counter keyed by a caller-built enum signature.
+ * Shared by every telemetry boundary that needs flood protection.
  */
-export function createTelemetryReportBudget(options: {
+export function createKeyedTelemetryBudget(options: {
   now?: () => number; windowMs?: number; limit?: number; maxEntries?: number;
 } = {}) {
   const now = options.now ?? Date.now;
@@ -27,10 +26,7 @@ export function createTelemetryReportBudget(options: {
   const entries = new Map<string, { start: number; sent: number; suppressed: number }>();
   return {
     reset() { entries.clear(); },
-    take(input: BudgetInput): { allowed: boolean; suppressed: number } {
-      if (input.failure.outcome !== 'transient_upstream') return { allowed: true, suppressed: 0 };
-      const key = [input.failure.rootCause, telemetryCallScene(input.callScene),
-        token(input.providerProtocol), token(input.providerClass), token(input.runtimeId)].join(':');
+    take(key: string): { allowed: boolean; suppressed: number } {
       const timestamp = now();
       let entry = entries.get(key);
       let suppressed = 0;
@@ -58,6 +54,26 @@ export function createTelemetryReportBudget(options: {
       return { groups: entries.size, suppressed: Math.min(MAX_SUPPRESSED,
         [...entries.values()].reduce((sum, entry) => sum + entry.suppressed, 0)) };
     },
+  };
+}
+
+/**
+ * Only known transient failures are budgeted. Unknown/protocol/product faults
+ * retain every event until they can be classified, rather than hiding defects.
+ * This budget is per running process, not a claim about organization quotas.
+ */
+export function createTelemetryReportBudget(options: {
+  now?: () => number; windowMs?: number; limit?: number; maxEntries?: number;
+} = {}) {
+  const budget = createKeyedTelemetryBudget(options);
+  return {
+    reset: () => budget.reset(),
+    take(input: BudgetInput): { allowed: boolean; suppressed: number } {
+      if (input.failure.outcome !== 'transient_upstream') return { allowed: true, suppressed: 0 };
+      return budget.take([input.failure.rootCause, telemetryCallScene(input.callScene),
+        token(input.providerProtocol), token(input.providerClass), token(input.runtimeId)].join(':'));
+    },
+    snapshot: () => budget.snapshot(),
   };
 }
 

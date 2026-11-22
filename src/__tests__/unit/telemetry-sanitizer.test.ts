@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { sanitizeTelemetryEvent } from '../../lib/telemetry/sanitize';
+import { TELEMETRY_UNCLASSIFIED_MESSAGE } from '../../lib/telemetry/message-policy';
 
 describe('telemetry default-deny sanitizer', () => {
   it('removes credentials, user identity, content, dynamic URLs, and unsafe grouping', () => {
@@ -45,7 +46,9 @@ describe('telemetry default-deny sanitizer', () => {
     assert.doesNotMatch(JSON.stringify(event.user), /installation-id|person@example\.com/);
     assert.equal('server_name' in event, false);
     assert.doesNotMatch(event.message, /secret-token|api\.example|alice/i);
-    assert.match(event.message, /\[local-path\]/);
+    // Default-deny: an uncontrolled message is replaced outright, not merely
+    // scrubbed — scrubbing alone still leaked tool output and shell text.
+    assert.equal(event.message, TELEMETRY_UNCLASSIFIED_MESSAGE);
     assert.deepEqual(event.request, { method: 'POST', url: '/api/chat/sessions/[id]' });
     assert.deepEqual(event.tags, {
       'app.channel': 'stable',
@@ -84,7 +87,7 @@ describe('telemetry default-deny sanitizer', () => {
     }, { layer: 'next_server', channel: 'stable' });
 
     const frame = event.exception.values[0].stacktrace.frames[0];
-    assert.equal(event.exception.values[0].value, 'failed at [local-path]');
+    assert.equal(event.exception.values[0].value, TELEMETRY_UNCLASSIFIED_MESSAGE);
     assert.equal(frame.filename, '/Users/<user>/project/.next/server/chunk.js');
     assert.equal(frame.abs_path, 'C:\\Users\\<user>\\app\\.next\\server\\chunk.js');
     assert.equal(frame.module, 'C:\\Users\\<user>\\app\\.next\\server\\chunk.js');
@@ -104,11 +107,95 @@ describe('telemetry default-deny sanitizer', () => {
       exception: { values: [{
         value: 'Copy failed: C:\\Users\\Alice\\Desktop\\客户 资料\\secret.png',
       }] },
+      breadcrumbs: [
+        { category: 'navigation', message: 'opened /Users/alice/Desktop/动画 目录/private-project/input.png' },
+        { category: 'process', message: 'wrote C:\\Users\\Alice\\Desktop\\客户 资料\\secret.png' },
+      ],
     }, { layer: 'next_server', channel: 'stable' });
 
-    assert.equal(event.message, 'File not found: [local-path]');
-    assert.equal(event.exception.values[0].value, 'Copy failed: [local-path]');
+    // Uncontrolled exception/message text is denied outright, so the whole
+    // local path disappears with it. Breadcrumbs still carry free text and
+    // keep the ST-17 whole-suffix replacement under assertion.
+    assert.equal(event.message, TELEMETRY_UNCLASSIFIED_MESSAGE);
+    assert.equal(event.exception.values[0].value, TELEMETRY_UNCLASSIFIED_MESSAGE);
+    assert.equal(event.breadcrumbs[0].message, 'opened [local-path]');
+    assert.equal(event.breadcrumbs[1].message, 'wrote [local-path]');
     assert.doesNotMatch(JSON.stringify(event), /动画|private-project|客户|secret\.png|Alice|alice/);
+  });
+
+  it('keeps every controlled product message and denies everything else', () => {
+    const controlled = [
+      'provider.request_failed',
+      'provider.unknown_failure',
+      'telemetry.normalized_failure',
+      'telemetry.product_fault',
+      'telemetry.unknown_failure',
+      'chat.collection_failed',
+      'server.utility_process_failed',
+      'tool.spawn_failed',
+      'CODEPILOT_MESSAGE_PERSISTENCE_FAILED',
+      'CODEPILOT_TELEMETRY_SMOKE_RENDERER',
+      'CODEPILOT_TELEMETRY_SMOKE_NEXT_SERVER',
+      'CODEPILOT_TELEMETRY_SMOKE_ELECTRON_MAIN',
+      'CODEPILOT_DB_STARTUP_BLOCKED code=database_io_failure preservation=partial',
+      'node_grep_timeout',
+      'node_grep_worker_exit_1',
+    ];
+    for (const message of controlled) {
+      const event = sanitizeTelemetryEvent(
+        { message, exception: { values: [{ type: 'Error', value: message }] } },
+        { layer: 'next_server', channel: 'stable' },
+      );
+      assert.equal(event.message, message);
+      assert.equal(event.exception.values[0].value, message);
+    }
+
+    // A one-word tool output (a username) must not pass as "looks safe".
+    for (const denied of [
+      'alice',
+      'spawn EPERM',
+      'ENOSPC: no space left on device, open',
+      'McpError: MCP error -32603: boom',
+      'CODEPILOT_DB_STARTUP_BLOCKED code=database_io_failure preservation=partial extra',
+      'node_grep_timeout happened while scanning /Users/alice',
+    ]) {
+      const event = sanitizeTelemetryEvent(
+        { message: denied, exception: { values: [{ type: 'Error', value: denied }] } },
+        { layer: 'next_server', channel: 'stable' },
+      );
+      assert.equal(event.message, TELEMETRY_UNCLASSIFIED_MESSAGE, denied);
+      assert.equal(event.exception.values[0].value, TELEMETRY_UNCLASSIFIED_MESSAGE, denied);
+    }
+  });
+
+  it('drops message-derived frames while keeping real code locations', () => {
+    const event = sanitizeTelemetryEvent({
+      exception: { values: [{
+        type: 'Error',
+        value: 'tool.spawn_failed',
+        mechanism: { type: 'generic', handled: true },
+        stacktrace: { frames: [
+          // Parsed out of a multi-line Error MESSAGE, not a code location.
+          { function: 'quelque chose', filename: "de l'alimentation" },
+          { function: null, filename: 'Nom du périphérique : MacBook de alice' },
+          { function: 'close', filename: 'node:internal/process/task_queues' },
+          { function: 'handler', filename: '/Users/alice/app/.next/server/chunk.js', lineno: 3, colno: 9 },
+          { function: 'render', filename: 'http://localhost:3000/_next/static/chunks/main.js' },
+          { function: 'main', filename: 'app:///dist-electron/main.js' },
+          { function: 'anon', filename: '<anonymous>' },
+        ] },
+      }] },
+    }, { layer: 'next_server', channel: 'stable' });
+
+    const frames = event.exception.values[0].stacktrace.frames as Array<Record<string, unknown>>;
+    assert.deepEqual(frames.map((frame) => frame.function), [
+      'close', 'handler', 'render', 'main', 'anon',
+    ]);
+    assert.doesNotMatch(JSON.stringify(frames), /alimentation|périphérique|quelque chose/);
+    assert.equal(frames[1].filename, '/Users/<user>/app/.next/server/chunk.js');
+    assert.equal(frames[1].lineno, 3);
+    assert.deepEqual(event.exception.values[0].mechanism, { type: 'generic', handled: true });
+    assert.equal(event.exception.values[0].type, 'Error');
   });
 
   it('serializes the null IP tombstone through a real Node Sentry transport', async () => {

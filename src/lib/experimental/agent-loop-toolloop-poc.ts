@@ -65,6 +65,7 @@ import { getMessages } from '../db';
 import { wrapController } from '../safe-stream';
 import { buildNativeErrorEventData } from '../agent-loop-error-event';
 import { buildToolErrorResultData } from '../agent-loop-tool-error';
+import { reportToolSpawnFailure } from '../telemetry/tool-spawn-failure';
 import { repairIncompleteToolHistory } from '../tool-history-integrity';
 import type { AgentLoopOptions } from '../agent-loop';
 import type { ToolInvocationRecord } from '../harness/auto-invoke-accounting';
@@ -494,6 +495,7 @@ export function runToolLoopAgentPoc(options: AgentLoopOptions): ReadableStream<s
               // forward it as an is_error:true tool_result instead of letting
               // it fall to `default` and get swallowed (no UI error bubble).
               const errorResult = buildToolErrorResultData(event);
+              reportToolSpawnFailure(event.error, event.toolName);
               toolInvocationAccumulator.recordToolResult(
                 errorResult.tool_use_id,
                 errorResult.content,

@@ -31,6 +31,9 @@
 | ST-17 | exception/message/breadcrumb 中出现 POSIX 或 Windows 用户目录时，必须把整个剩余本地路径替换为固定 `[local-path]`，包括空格与多语言目录，不能只隐藏用户名后保留项目/文件名。stack frame 与 debug_meta 走独立 source-path canonicalization，可保留用户名后的源码相对结构与行列/debug ID 以支持 symbolication。 |
 | ST-18 | `AI_LoadAPIKeyError`、Native 缺凭据/仅 Claude settings 可用与 OAuth 过期的固定 code 必须归 `credentials` 且为 0 event。连接重置/拒绝/EPIPE/UND_ERR_SOCKET 等固定 transport code 归 retry-exhausted transient；受控事件增加 allow-listed `failure.kind` / `call.scene`，不能为恢复诊断上传原始 message/cause。跨请求预算仅限制已知 transient：每进程、kind/scene/protocol/provider-class/runtime 组合每 15 分钟保留前 3 个；unknown/protocol/product-fault 不受此预算抑制。最多 256 组本地状态，抑制计数封顶 1,000,000，下一窗口首个受控事件仅携带数值 `telemetrySuppressedCount`。这是客户端进程预算，不是组织配额保证，也不影响旧版本。 |
 | ST-19 | 诊断维度 `call.scene` 只能从 `provider-call-policy.ts` 的 `PROVIDER_CALL_SCENES` 单一枚举派生。遥测上报预算只决定是否发 Sentry 事件，不承担业务冷却或功能恢复；业务冷却由 `auxiliary-provider.ts` 独立负责，不能把“不再上报”当成功能已恢复。 |
+| ST-20 | SDK 的 AI auto-instrumentation（`VercelAI`、`OpenAI`、`Anthropic_AI`、`Google_GenAI`、`LangChain`、`LangGraph`）在有 AI auto-capture 能力的层必须显式过滤。工具 `execute()` 抛出的异常不是 application error：除 ST-22 的进程启动失败外，tool-error 边界一律 0 event，用户/模型侧的 `tool-error` → `is_error:true` tool_result 不得改变。压制手段只能是集成过滤与默认拒绝，不能往 `TELEMETRY_IGNORE_ERRORS` 加条目来掩盖。 |
+| ST-21 | message / exception value 默认拒绝：只有 `telemetry/message-policy.ts` 拥有的固定串与完全锚定的枚举式 pattern 原样保留，其余一律替换为 `[unclassified-message]`，exception `type`、mechanism 与真实栈帧保留以维持 ST-07 的默认 stack grouping。判定必须是显式 allow-list，不得用“看起来像 token”的宽松正则（单词级工具输出必须被拒）。栈帧还要丢弃从 message 文本里解析出来的伪帧：只保留 filename/abs_path/module 指向真实代码位置（已知 URI scheme、源码扩展名或引擎占位符）的帧；debug_meta 与 symbolication 字段不受影响。三层共用同一实现。 |
+| ST-22 | tool-error 边界唯一可上报的是“工具起不来进程”：thrown error 的 own `syscall` 以 `spawn` 开头。事件用固定 message `tool.spawn_failed`、normalized grouping，维度只有 tool class（八个内置名，MCP / `codepilot_*` / 其他 / 未知各自收敛为固定桶）与小 allow-list 的 errno code（其余 `other`）。禁止发送 message、命令、路径、工具输入输出。文件 errno、MCP 错误、校验失败、取消、已带 handled marker 的异常都是 0 event；同签名有进程级有界预算。 |
 
 后台 chat collector 的 rejected Promise 由单一边界上报 `chat.collection_failed`，renderer detach 后仍有效。只保留安全栈与固定产品分类，不发送 DB message/SQL/回复/cause；SDK import 仍在显式 `NODE_ENV !== development` block 内，防止 Turbopack dev 引入遥测依赖图。dev/preview/遥测关闭时同样输出固定本地日志码：只有精确匹配的 `CODEPILOT_MESSAGE_PERSISTENCE_FAILED` 可以作为具体码，其余统一 `CHAT_COLLECTION_FAILED`，不得透传 error/message/cause。上报同步失败也必须在 finally 中执行 lock cleanup。真实 SDK transport 的 stable 阳性与 dev/preview 阴性、一次上报、本地码和敏感内容排除由 `chat-collection-telemetry.test.ts` 覆盖（2026-09-07）。
 
@@ -58,9 +61,15 @@
 - [ ] 修改 source path 时同步处理 debug_meta，保留行列号/debug ID。
 - [ ] 普通 message/exception 的用户目录是否整体替换为 `[local-path]`，含空格与多语言后缀；没有误用 source-frame canonicalization 泄露项目名？
 - [ ] 真实 smoke 仍是手动 macOS-only；正式 tag 的 compile flag 为 `0`，因此不启用 minidump integration；native crash 无运行时 flag 时不可触发。
+- [ ] SDK 升级后是否用真实 client 重新枚举 **带 `tracesSampleRate: 0`** 的默认集成，确认六个 AI auto-capture 集成仍被拒、Http 等仍保留，并确认 Electron main 默认列表没有新增这类集成？
+- [ ] 新增的受控固定 message 是否加进 `message-policy.ts` 的 allow-list（并配真实 SDK 断言），而不是放宽默认拒绝规则？新 pattern 是否完全锚定且只含枚举字段？
+- [ ] 改栈帧处理时，伪帧规则是否仍能丢掉 message 解析出的帧，同时保留 node: 内部帧、bundle chunk 帧与 Electron/renderer 帧？
+- [ ] tool-error 边界新增上报是否只覆盖 spawn 类启动失败，维度是否全部是枚举并已加入 sanitizer allow-list，预算状态是否有界？
 
 ## 4. 常见坑
 
+- SDK 默认的 `VercelAI` 集成会捕获工具执行失败，和 tracing 无关：`tracesSampleRate: 0` 不是 nullish，`hasSpansEnabled` 仍判真，整批 auto-performance 集成（含 AI 系列）照样装上。它订阅 `ai:telemetry` diagnostics channel，工具 `execute()` 一抛错就以 `auto.vercelai.channel` 上报，message 就是原始抛出文本。没有 span、没有依赖 openai/anthropic/langchain 包，也拦不住它。
+- 只脱敏 message 不处理栈帧仍会泄漏：V8 把完整多行 message 放在首帧之前，Node stack parser 会把 message 里形如 `at xxx (yyy)` 的行解析成 filename 为 `yyy` 的帧。
 - `sendDefaultPii:false` 不是完整脱敏；server event 删除 `user` 后 Relay 仍可能按连接补 IP/Geo，必须保留 null tombstone，并把 project IP scrubbing 作为纵深防御。
 - Electron `MainProcessSession` 默认可只在退出/异常时发送；长驻托盘应用不能把“最终会退出”当及时 Release Health 证据，也不能为修复空数据并存两个 session producer。
 - Sentry SDK 默认集成会随版本变化，不能把“当前默认”当合同。
@@ -82,7 +91,9 @@
 ## 5. 测试覆盖
 
 - `telemetry-contract.test.ts`：enable、main-only eager session、breadcrumb-only ChildProcess、outcome、fingerprint。
-- `telemetry-sanitizer.test.ts`：PII/content/完整本地路径/debug_meta 清洗与真实 Node transport null-IP tombstone。
+- `telemetry-sanitizer.test.ts`：PII/content/完整本地路径/debug_meta 清洗与真实 Node transport null-IP tombstone；受控 message 逐条保留、任意 message 与单词级工具输出归 `[unclassified-message]`、message 伪帧剔除而真实帧（node:、bundle chunk、renderer、Electron、`<anonymous>`）保留。
+- `telemetry-tool-error-capture.test.ts`：真实 `streamText` + mock 模型 + 真实 Sentry client，工具抛出多行脚本输出时 `tool-error` 仍到达 fullStream 而事件为 0；非零退出以字符串 resolve 同样 0；未过滤 SDK 默认集成作为阳性对照产出 `auto.vercelai.channel` 原始事件；受控固定 message 阳性对照；真实默认集成列表（`tracesSampleRate: 0`）过滤后不含六个 AI 集成且保留 Http；Electron main 默认列表无 AI 集成。
+- `telemetry-tool-spawn-failure.test.ts`：spawn errno 识别与 tool class 收敛、真实 transport 下的单条 normalized 事件与枚举-only 维度、文件 errno / MCP / abort / handled marker / 非 stable 的 0 event 与阳性对照、spawn 循环的预算封顶。
 - `telemetry-provider-failure.test.ts`：全 4xx、5xx/DNS/timeout retry、NoOutput 解包、循环/深度/恶意对象、safe stack 与 anti-double-capture。
 - `telemetry-provider-noise.test.ts`：真实 SDK LoadAPIKeyError/固定凭据 code zero-event、reset/refused/socket 分类与 retry gate；真实 Sentry transport 阳性对照、预算首例/续窗抑制计数、诊断维度 enum-only。`auxiliary-provider.test.ts` 与 `claude-settings-credentials.test.ts` 覆盖 settings-only 的 Native 能力门禁、production `buildResolution` 的 settings-only 路径（真实 `hasCredentials=true` 且 Native 无 key）、exact snapshot 与辅助 Haiku 选择；共享 resolver 的默认模型语义保持不变。仅明确 credentials 根因等待配置变化，跨 scope/进程使用私有 app-data HMAC 指纹及 v2 credentials 回执；429/400/413 等非凭据 4xx 与瞬态错误使用有界冷却。401/403 保持原 HTTP 类别和 zero-event outcome，同时 rootCause 为 credentials；遥测 outcome 不能直接充当重试策略。Claude SDK 仍保持可用。
 - `telemetry-native-stream-boundary.test.ts`：真实 AI SDK error-part 生命周期、resolved promise、partial content、one-shot terminal/catch 去重。
@@ -97,6 +108,8 @@
 - `instrumentation-shape.test.ts` + `sentry-dev-guard.test.ts`：dev 不加载 Node SDK。
 
 ## 6. 决策日志
+
+- 2026-11-22：线上一个 Issue 积累 348 条事件，exception message 是用户 shell 脚本的原始输出（账号名、内网 IP、目录列表、设备名），被 `sanitizeText` 截在 512 字符；另有约 100 条来自正式构建，message 是 `spawn EPERM`、`ENOSPC ... open`、`File not found: /…`、`McpError: …`。载体都是 `@sentry/node` 默认的 `VercelAI` 集成经 `auto.vercelai.channel` 捕获工具 `execute()` 的 rejection，和 0.68.0 无关——348 条那台是本地改过 bundle、把 Bash 的 close handler 改成 `reject(new Error(output))` 的 0.67.17 安装；官方 Bash 在非零退出时 resolve 字符串，所以正式构建的脚本失败本身是 0 event。离线用真实 `ai` + `@sentry/node` 复现：resolve → 0 event，reject → 1 event，过滤掉 `VercelAI` → 0 event 且 `tool-error` 仍进 fullStream。还发现一条事件的栈帧 filename 是 message 里的法语文本，确认 Node stack parser 会把 message 行解析成帧。结论：禁用六个 AI auto-capture 集成，并把 message 改为默认拒绝 + 伪帧剔除（代价是未分类异常在 Sentry 里只看到占位符，产品侧已接受）；tool-error 边界只为 spawn 类启动失败补一条枚举化事件。旧版本仍会继续上报，只能靠升级收敛。
 
 - 2026-09-21：线上 environment/anthropic 的辅助 unknown 样本与离线复现证明：shared hasCredentials 包含 Claude settings，但 Native 不具备读取这类凭据的能力。Native 工厂先拒绝，辅助任务返回明确不可用状态；新增结构化错误与 enum 诊断，并仅对已分类 transient 加进程预算。unknown/product 保留，历史 unknown 不追溯假定单一根因；旧版需升级或另行管理 ingest 才会止血。
 

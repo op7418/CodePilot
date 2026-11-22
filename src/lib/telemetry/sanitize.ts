@@ -1,5 +1,11 @@
 import type { TelemetryLayer } from './contract';
-import { telemetryCallScene, telemetryFailureKind } from './diagnostics';
+import {
+  telemetryCallScene,
+  telemetryFailureKind,
+  telemetryToolClass,
+  telemetryToolSpawnCode,
+} from './diagnostics';
+import { isControlledTelemetryMessage, TELEMETRY_UNCLASSIFIED_MESSAGE } from './message-policy';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -19,6 +25,8 @@ const ALLOWED_TAGS = new Set([
   'status.class',
   'call.scene',
   'failure.kind',
+  'tool.class',
+  'tool.spawn_code',
 ]);
 
 const ALLOWED_EXTRAS = new Set([
@@ -70,6 +78,48 @@ export function sanitizeText(value: unknown, maxLength = 512): string {
   return `${text.slice(0, maxLength)} [truncated length=${text.length}]`;
 }
 
+/**
+ * Default-deny for any text that would become the Issue title. Known fixed
+ * product strings keep their value (still scrubbed and truncated); everything
+ * else — including whatever an SDK auto-capture handed us — is replaced.
+ */
+export function sanitizeTelemetryMessage(value: unknown): unknown {
+  if (value === undefined || value === null) return value;
+  if (typeof value === 'string') {
+    return isControlledTelemetryMessage(value) ? sanitizeText(value) : TELEMETRY_UNCLASSIFIED_MESSAGE;
+  }
+  // `logentry`-shaped messages: keep the structure, deny the text and params.
+  const record = asRecord(value);
+  if (!record) return TELEMETRY_UNCLASSIFIED_MESSAGE;
+  const output: UnknownRecord = {};
+  for (const key of ['message', 'formatted']) {
+    if (key in record) output[key] = sanitizeTelemetryMessage(record[key]);
+  }
+  return output;
+}
+
+const NATIVE_FRAME_LOCATIONS = new Set(['<anonymous>', '<unknown>', 'native', '[native code]']);
+const CODE_LOCATION_SCHEME = /^(?:node|file|https?|webpack|webpack-internal|turbopack|rsc|app|data|blob|chrome-extension|moz-extension|electron):/i;
+const CODE_FILE_EXTENSION = /\.(?:[cm]?jsx?|[cm]?tsx?|node|wasm|html)(?:[?#].*)?$/i;
+
+/**
+ * V8 writes the complete Error message before the first frame, so a
+ * multi-line message whose line looks like `    at thing (some text)` is
+ * parsed into a frame and leaks that text through `filename`/`function`.
+ * Keep only frames that point at a real code location: a known URI scheme, a
+ * source-file extension, or one of the engine placeholders.
+ */
+function isRealCodeFrame(frame: UnknownRecord): boolean {
+  for (const key of ['filename', 'abs_path', 'module']) {
+    const value = frame[key];
+    if (typeof value !== 'string' || value.length === 0) continue;
+    if (NATIVE_FRAME_LOCATIONS.has(value)) return true;
+    if (CODE_LOCATION_SCHEME.test(value)) return true;
+    if (CODE_FILE_EXTENSION.test(value)) return true;
+  }
+  return false;
+}
+
 export function canonicalizeSourcePath(value: unknown): unknown {
   if (typeof value !== 'string') return value;
   return value
@@ -85,9 +135,14 @@ function sanitizeExceptionValues(exception: unknown): void {
   for (const item of values) {
     const value = asRecord(item);
     if (!value) continue;
-    if ('value' in value) value.value = sanitizeText(value.value);
-    const frames = asRecord(value.stacktrace)?.frames;
-    if (!Array.isArray(frames)) continue;
+    if ('value' in value) value.value = sanitizeTelemetryMessage(value.value);
+    const stacktrace = asRecord(value.stacktrace);
+    if (!stacktrace || !Array.isArray(stacktrace.frames)) continue;
+    const frames = stacktrace.frames.filter((itemFrame) => {
+      const frame = asRecord(itemFrame);
+      return frame ? isRealCodeFrame(frame) : false;
+    });
+    stacktrace.frames = frames;
     for (const itemFrame of frames) {
       const frame = asRecord(itemFrame);
       if (!frame) continue;
@@ -173,7 +228,8 @@ export function sanitizeTelemetryEvent<T extends object>(
   mutable.user = { ip_address: null };
   delete mutable.server_name;
   delete mutable.modules;
-  if ('message' in mutable) mutable.message = sanitizeText(mutable.message);
+  if ('message' in mutable) mutable.message = sanitizeTelemetryMessage(mutable.message);
+  if ('logentry' in mutable) mutable.logentry = sanitizeTelemetryMessage(mutable.logentry);
   sanitizeExceptionValues(mutable.exception);
   sanitizeDebugMeta(mutable.debug_meta);
 
@@ -195,6 +251,8 @@ export function sanitizeTelemetryEvent<T extends object>(
   for (const [key, value] of Object.entries(tags)) {
     if (key === 'call.scene') { filteredTags[key] = telemetryCallScene(value); continue; }
     if (key === 'failure.kind') { filteredTags[key] = telemetryFailureKind(value); continue; }
+    if (key === 'tool.class') { filteredTags[key] = telemetryToolClass(value); continue; }
+    if (key === 'tool.spawn_code') { filteredTags[key] = telemetryToolSpawnCode(value); continue; }
     if (ALLOWED_TAGS.has(key)) filteredTags[key] = sanitizeText(value, 64);
   }
   mutable.tags = filteredTags;

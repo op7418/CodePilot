@@ -177,6 +177,8 @@
 - `error` 类别包含 exception 和 message 事件；只查 `event.type:error` 会漏掉 message。`client_discard`、`network_error`、日志 buffer overflow 不计入已接收 error。fingerprint 合并后每条事件仍各自计额度；`tracesSampleRate: 0` 只关 tracing，不采样 error。（2026-09-21）
 - `stats_v2` 是接收量统计，不能和账单逐条对上；Issue 列表的 count 是生命周期累计数。`extras` 里的字段在 Discover 里不能聚合，要聚合得设成 tag。（2026-09）
 - 换 DSN 的新包不会让已安装的旧包停止上报，要立刻止住只能在服务端停用旧 key；项目 key 默认 `rateLimit=null`。release 名和内置 DSN 都能被伪造，不能证明发送方身份。（2026-09-21）
+- `@sentry/node` 10.69.0 的默认集成里有 `VercelAI`：它订阅 AI SDK（`ai` 7.0.11）的 `ai:telemetry` diagnostics channel，工具 `execute()` 一抛错就以 `auto.vercelai.channel`、`handled:false` 调 `captureException`，message 即原始抛出文本，并附带 `vercel.ai.tool.name` / `vercel.ai.tool.callId` tag。`tracesSampleRate: 0` 不是 nullish，`hasSpansEnabled` 判真，所以 `VercelAI`/`OpenAI`/`Anthropic_AI`/`Google_GenAI`/`LangChain`/`LangGraph` 这批 auto-performance 集成照样装上。`@sentry/electron` 7.16.0 main 自己拼默认列表，不调 `getAutoPerformanceIntegrations`，没有这批集成。（2026-11-22 离线实测）
+- Node stack parser 会把多行 Error **message** 里形如 `    at xxx (yyy)` 的行解析成栈帧：`filename` 和 `module` 变成 `yyy`，没有 lineno/colno。所以只清洗 message 不清洗栈帧，文本仍会泄漏。（2026-11-22 离线实测）
 
 ## 发版与更新
 

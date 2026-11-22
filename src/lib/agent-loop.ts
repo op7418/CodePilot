@@ -36,6 +36,7 @@ import { filterHistoryByCompactBoundary } from './context-compressor';
 import { wrapController } from './safe-stream';
 import { buildNativeErrorEventData } from './agent-loop-error-event';
 import { buildToolErrorResultData } from './agent-loop-tool-error';
+import { reportToolSpawnFailure } from './telemetry/tool-spawn-failure';
 import { repairIncompleteToolHistory } from './tool-history-integrity';
 import {
   createNativeTimeoutController,
@@ -844,6 +845,10 @@ export function runAgentLoop(options: AgentLoopOptions): ReadableStream<string> 
                 // Forward it as an is_error:true tool_result so the UI shows
                 // an error bubble (same channel a normal tool failure uses).
                 const errorResult = buildToolErrorResultData(event);
+                // Telemetry owns only "the tool could not launch a process".
+                // Every other thrown value here is user/script content or an
+                // already product-classified failure and must stay at 0 events.
+                reportToolSpawnFailure(event.error, event.toolName);
                 // Accounting parity with the tool-result branch: the tool WAS
                 // invoked and its error output is fed back to the model, so
                 // record it (otherwise the accumulator holds a recordToolUse

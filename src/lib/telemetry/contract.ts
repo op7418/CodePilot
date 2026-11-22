@@ -176,9 +176,31 @@ export interface NamedIntegration {
   name?: string;
 }
 
+/**
+ * `@sentry/node` adds its AI auto-instrumentation whenever `tracesSampleRate`
+ * is set — `0` is not nullish, so these ship even with tracing off. `VercelAI`
+ * subscribes to the AI SDK `ai:telemetry` channel and turns every tool
+ * `execute()` rejection into an unhandled application error whose message is
+ * the raw thrown text. We own tool failures at the agent-loop boundary, and
+ * none of these integrations can produce anything useful without spans.
+ */
+export const AI_AUTO_CAPTURE_INTEGRATIONS = [
+  'VercelAI',
+  'OpenAI',
+  'Anthropic_AI',
+  'Google_GenAI',
+  'LangChain',
+  'LangGraph',
+] as const;
+
 const DISABLED_INTEGRATIONS: Record<TelemetryLayer, ReadonlySet<string>> = {
   renderer: new Set(['BrowserSession']),
-  next_server: new Set(['ProcessSession', 'Console', 'LocalVariablesAsync']),
+  next_server: new Set([
+    'ProcessSession',
+    'Console',
+    'LocalVariablesAsync',
+    ...AI_AUTO_CAPTURE_INTEGRATIONS,
+  ]),
   electron_main: new Set(['Console', 'LocalVariablesAsync', 'Screenshots']),
 };
 
