@@ -38,7 +38,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { generateText, streamText, tool, type LanguageModel, type ModelMessage, type ToolChoice, type ToolSet } from 'ai';
+import { generateText, streamText, tool, type LanguageModel, type ModelMessage, type SystemModelMessage, type ToolChoice, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -377,7 +377,7 @@ function compatOpenAICompatible(fetchImpl: typeof fetch): LanguageModel {
 // ── Case runner ─────────────────────────────────────────────────
 
 interface ProbeCall {
-  system?: string;
+  system?: string | SystemModelMessage;
   prompt?: string;
   messages?: ModelMessage[];
   tools?: ToolSet;
@@ -532,6 +532,19 @@ describe('provider request shape — Anthropic Messages API', () => {
     assert.equal(req.body.tools, undefined);
     assert.equal(req.body.tool_choice, undefined);
     checkFixture('anthropic-tool-choice-none-no-tools', ANTHROPIC_META, req);
+  });
+
+  it('prompt cache: system message cacheControl (agent-loop official Anthropic path) → body.system[0].cache_control', async () => {
+    const req = await captureGenerate('anthropic', appAnthropic, {
+      system: {
+        role: 'system',
+        content: SYSTEM,
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      },
+      prompt: PROMPT,
+      maxOutputTokens: 16384,
+    });
+    assert.deepEqual(req.body.system, [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }]);
   });
 
   it('file input: image/png file part → content block {type:image, source:base64}', async () => {

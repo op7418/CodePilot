@@ -637,7 +637,16 @@ export function runAgentLoop(options: AgentLoopOptions): ReadableStream<string> 
             model: languageModel,
             // ai@7: `system` is a deprecated alias of `instructions` (wire-identical);
             // renamed to stay off the deprecation path.
-            instructions: effectiveSystemPrompt,
+            // Official Anthropic API: mark the system prompt as a cache
+            // breakpoint so tools + system are read from the prompt cache on
+            // every later step of the loop instead of being re-billed in full.
+            instructions: effectiveSystemPrompt && config.sdkType === 'anthropic' && !isThirdPartyProxy
+              ? {
+                  role: 'system',
+                  content: effectiveSystemPrompt,
+                  providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+                }
+              : effectiveSystemPrompt,
             messages: prunedMessages,
             tools: hasTools ? tools : undefined,
             // activeTools: limit available tools in plan mode (AI SDK feature)
