@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createSession, deleteSession, getSetting, getSession, getDb, setSetting, addMessage, acquireSessionLock, releaseSessionLock } from '@/lib/db';
+import { createProvider, createSession, deleteProvider, deleteSession, getSetting, getSession, getDb, setSetting, addMessage, acquireSessionLock, releaseSessionLock } from '@/lib/db';
 import { ASSISTANT_MEMORY_MIGRATION_KEY, migrateLegacyAssistantMemoryBindings } from '@/lib/assistant-memory-migration';
 import { bindAssistantMemory, getAssistantMemoryWorkspace, getSessionMemoryWorkspace } from '@/lib/memory-binding';
 import { createBinding } from '@/lib/bridge/channel-router';
@@ -79,53 +79,102 @@ it('real Bridge creation plus three committed turns queues extraction without te
   } finally { if (priorKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = priorKey; }
 });
 it('a workspace switch during assistant entry returns a conflict without orphaning a session', async () => {
-  createSession('Existing assistant check-in', '', '', root);
-  const before = getDb().prepare('SELECT COUNT(*) as n FROM chat_sessions').get();
-  const response = await assistantPOST({ json: async () => {
-    setSetting('assistant_workspace_path', path.dirname(root));
-    return { mode: 'checkin' };
-  } } as never);
-  assert.equal(response.status, 409);
-  assert.equal((await response.json()).code, 'assistant_scope_changed');
-  assert.deepEqual(getDb().prepare('SELECT COUNT(*) as n FROM chat_sessions').get(), before);
-});
-
-it('rolls back a newly inserted assistant session if binding fails after creation', async () => {
-  const priorKey = process.env.ANTHROPIC_API_KEY;
-  process.env.ANTHROPIC_API_KEY = 'synthetic-assistant-entrypoint';
-  setSetting('agent_runtime', 'claude-code-sdk');
+  const provider = createProvider({
+    name: 'Memory Test DeepSeek',
+    provider_type: 'anthropic',
+    protocol: 'anthropic',
+    preset_key: 'deepseek',
+    base_url: 'https://api.deepseek.com/anthropic',
+    api_key: 'sk-memory-entrypoint-test',
+  });
   try {
+    createSession('Existing assistant check-in', 'deepseek-chat', '', root, 'code', provider.id, undefined, 'user', undefined, {
+      runtimeId: 'codepilot_runtime',
+      state: 'bound',
+      source: 'assistant_session_create',
+    });
     const before = getDb().prepare('SELECT COUNT(*) as n FROM chat_sessions').get();
     const response = await assistantPOST({ json: async () => {
       setSetting('assistant_workspace_path', path.dirname(root));
-      return { mode: 'onboarding', provider_id: 'env', model: 'haiku' };
+      return { mode: 'checkin' };
     } } as never);
     assert.equal(response.status, 409);
     assert.equal((await response.json()).code, 'assistant_scope_changed');
     assert.deepEqual(getDb().prepare('SELECT COUNT(*) as n FROM chat_sessions').get(), before);
-  } finally { if (priorKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = priorKey; }
+  } finally {
+    deleteProvider(provider.id);
+  }
+});
+
+it('rolls back a newly inserted assistant session if binding fails after creation', async () => {
+  const provider = createProvider({
+    name: 'Memory Test DeepSeek Rollback',
+    provider_type: 'anthropic',
+    protocol: 'anthropic',
+    preset_key: 'deepseek',
+    base_url: 'https://api.deepseek.com/anthropic',
+    api_key: 'sk-memory-entrypoint-test',
+  });
+  try {
+    const before = getDb().prepare('SELECT COUNT(*) as n FROM chat_sessions').get();
+    const response = await assistantPOST({ json: async () => {
+      setSetting('assistant_workspace_path', path.dirname(root));
+      return { mode: 'onboarding', provider_id: provider.id, model: 'deepseek-chat' };
+    } } as never);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'assistant_scope_changed');
+    assert.deepEqual(getDb().prepare('SELECT COUNT(*) as n FROM chat_sessions').get(), before);
+  } finally {
+    deleteProvider(provider.id);
+  }
 });
 
 it('checkin never binds a task session and deleting a user session removes only its own binding', async () => {
-  const user = createSession('visible assistant', '', '', root);
-  const task = createSession('hidden task', '', '', root);
-  getDb().prepare("UPDATE chat_sessions SET source = 'task', updated_at = '2099-01-01' WHERE id = ?").run(task.id);
-  const response = await assistantPOST({ json: async () => ({ mode: 'checkin' }) } as never);
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).session.id, user.id);
-  assert.equal(getSessionMemoryWorkspace(task.id), undefined);
-  assert.throws(() => bindAssistantMemory(task.id), /MEMORY_BINDING_SCOPE_MISMATCH/);
-  assert.ok(getSetting(`memory.assistant-binding.${user.id}`));
-  setSetting(`memory.assistant-binding.${task.id}`, 'unrelated fixture');
-  assert.equal(deleteSession(user.id), true);
-  assert.equal(getSetting(`memory.assistant-binding.${user.id}`), undefined);
-  assert.equal(getSetting(`memory.assistant-binding.${task.id}`), 'unrelated fixture');
+  const provider = createProvider({
+    name: 'Memory Test DeepSeek Checkin',
+    provider_type: 'anthropic',
+    protocol: 'anthropic',
+    preset_key: 'deepseek',
+    base_url: 'https://api.deepseek.com/anthropic',
+    api_key: 'sk-memory-entrypoint-test',
+  });
+  try {
+    const user = createSession('visible assistant', 'deepseek-chat', '', root, 'code', provider.id, undefined, 'user', undefined, {
+      runtimeId: 'codepilot_runtime',
+      state: 'bound',
+      source: 'assistant_session_create',
+    });
+    const task = createSession('hidden task', '', '', root);
+    getDb().prepare("UPDATE chat_sessions SET source = 'task', updated_at = '2099-01-01' WHERE id = ?").run(task.id);
+    const response = await assistantPOST({ json: async () => ({ mode: 'checkin' }) } as never);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).session.id, user.id);
+    assert.equal(getSessionMemoryWorkspace(task.id), undefined);
+    assert.throws(() => bindAssistantMemory(task.id), /MEMORY_BINDING_SCOPE_MISMATCH/);
+    assert.ok(getSetting(`memory.assistant-binding.${user.id}`));
+    setSetting(`memory.assistant-binding.${task.id}`, 'unrelated fixture');
+    assert.equal(deleteSession(user.id), true);
+    assert.equal(getSetting(`memory.assistant-binding.${user.id}`), undefined);
+    assert.equal(getSetting(`memory.assistant-binding.${task.id}`), 'unrelated fixture');
+  } finally {
+    deleteProvider(provider.id);
+  }
 });
 
 for (const entry of ['bridge', 'wizard'] as const) {
   it(`${entry} rolls back session creation if the memory binding cannot be persisted`, async () => {
     const priorKey = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = 'synthetic-transaction-test';
+    const wizardProvider = entry === 'wizard'
+      ? createProvider({
+          name: 'Memory Test DeepSeek Wizard',
+          provider_type: 'anthropic',
+          protocol: 'anthropic',
+          preset_key: 'deepseek',
+          base_url: 'https://api.deepseek.com/anthropic',
+          api_key: 'sk-memory-wizard-test',
+        })
+      : null;
     setSetting('agent_runtime', 'claude-code-sdk');
     setSetting('bridge_default_provider_id', 'env');
     setSetting('bridge_default_model', 'haiku');
@@ -151,6 +200,7 @@ for (const entry of ['bridge', 'wizard'] as const) {
       assert.deepEqual(db.prepare('SELECT COUNT(*) as n FROM channel_bindings').get(), beforeBindings);
     } finally {
       db.exec('DROP TRIGGER fail_memory_binding');
+      if (wizardProvider) deleteProvider(wizardProvider.id);
       if (priorKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = priorKey;
     }
   });

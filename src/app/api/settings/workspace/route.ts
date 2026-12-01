@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
-import { getSetting, setSetting } from '@/lib/db';
+import {
+  getLatestSessionByWorkingDirectory,
+  getSetting,
+  setSetting,
+  updateSessionRouteCas,
+} from '@/lib/db';
 import {
   validateWorkspace,
   initializeWorkspace,
@@ -13,6 +18,13 @@ import {
   ASSISTANT_WORKSPACE_PATH_SETTING,
   bootstrapDefaultAssistantWorkspace,
 } from '@/lib/assistant-default-workspace';
+import {
+  ASSISTANT_MODEL_SETTING,
+  ASSISTANT_PROVIDER_ID_SETTING,
+  inspectAssistantRuntimeRoute,
+} from '@/lib/runtime/automatic-session-route';
+import { validateRuntimeRoute } from '@/lib/runtime/route-validation';
+import { isHeartbeatContentEmpty } from '@/lib/heartbeat';
 
 export async function GET() {
   try {
@@ -94,6 +106,15 @@ export async function GET() {
       // taxonomy module not available
     }
 
+    const assistantRuntime = inspectAssistantRuntimeRoute(workspacePath);
+    let heartbeatChecklistEmpty = false;
+    try {
+      const hbRaw = fs.readFileSync(path.join(workspacePath, 'HEARTBEAT.md'), 'utf-8');
+      heartbeatChecklistEmpty = isHeartbeatContentEmpty(hbRaw);
+    } catch {
+      heartbeatChecklistEmpty = true;
+    }
+
     return NextResponse.json({
       path: workspacePath,
       valid: true,
@@ -102,6 +123,7 @@ export async function GET() {
       instructionMirrors,
       state,
       taxonomy,
+      assistantRuntime,
       heartbeat: await (async () => {
         const { getHeartbeatTask, listTaskRunLogs, listNotificationDeliveries } = await import('@/lib/db');
         const task = getHeartbeatTask();
@@ -120,6 +142,7 @@ export async function GET() {
           schedulerSource: 'scheduled_tasks',
           desiredEnabled: state.heartbeatEnabled === true,
           actualStatus: task?.status ?? 'absent',
+          checklistEmpty: heartbeatChecklistEmpty,
           taskId: task?.id ?? null,
           nextRun: task?.next_run ?? null,
           lastRunStatus: latestRun?.status ?? null,
@@ -330,6 +353,50 @@ export async function PATCH(request: NextRequest) {
       state.hookTriggeredAt = undefined;
     }
 
+    // Assistant runtime provider/model override (pinned to codepilot_runtime).
+    if ('assistantProviderId' in body || 'assistantModel' in body) {
+      const providerId = typeof body.assistantProviderId === 'string' ? body.assistantProviderId.trim() : '';
+      const modelId = typeof body.assistantModel === 'string' ? body.assistantModel.trim() : '';
+      if (!providerId || !modelId) {
+        return NextResponse.json(
+          { error: 'assistantProviderId and assistantModel are required together', code: 'INVALID_ASSISTANT_ROUTE' },
+          { status: 400 },
+        );
+      }
+      const validated = await validateRuntimeRoute({
+        runtimeId: 'codepilot_runtime',
+        providerId,
+        modelId,
+      });
+      if (!validated.ok) {
+        return NextResponse.json(
+          { error: validated.code, code: validated.code },
+          { status: 409 },
+        );
+      }
+      setSetting(ASSISTANT_PROVIDER_ID_SETTING, providerId);
+      setSetting(ASSISTANT_MODEL_SETTING, modelId);
+
+      // Update the active bound CodePilot Runtime buddy session if one exists so
+      // Settings and subsequent heartbeat / chat turns stay aligned.
+      const latestBuddy = getLatestSessionByWorkingDirectory(workspacePath, {
+        includeSources: ['user'],
+        runtimePins: ['codepilot_runtime'],
+        boundOnly: true,
+      });
+      if (latestBuddy) {
+        updateSessionRouteCas({
+          sessionId: latestBuddy.id,
+          expectedRouteRevision: latestBuddy.route_revision ?? 0,
+          route: {
+            runtimeId: 'codepilot_runtime',
+            providerId,
+            modelId,
+          },
+        });
+      }
+    }
+
     saveState(workspacePath, state);
 
     // Desired state is already durable. Reconcile derived scheduler state
@@ -337,8 +404,9 @@ export async function PATCH(request: NextRequest) {
     // roll back or disguise the user's choice.
     const { reconcileAssistantHeartbeat } = await import('@/lib/assistant-heartbeat');
     const heartbeat = await reconcileAssistantHeartbeat();
+    const assistantRuntime = inspectAssistantRuntimeRoute(workspacePath);
 
-    return NextResponse.json({ success: true, state, heartbeat });
+    return NextResponse.json({ success: true, state, heartbeat, assistantRuntime });
   } catch (e) {
     console.error('[settings/workspace] PATCH failed:', e);
     return NextResponse.json({ error: 'Failed to update workspace state' }, { status: 500 });

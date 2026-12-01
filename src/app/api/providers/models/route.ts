@@ -605,13 +605,26 @@ export async function GET(request: NextRequest) {
           if (cap.media) return null;
           let supportedRuntimes = cap.supportedRuntimes;
           let unsupportedReasonByRuntime = cap.unsupportedReasonByRuntime;
-          if (isEnvProvider && supportedRuntimes?.includes('codex_runtime')) {
-            supportedRuntimes = supportedRuntimes.filter(r => r !== 'codex_runtime');
-            unsupportedReasonByRuntime = {
-              ...(unsupportedReasonByRuntime ?? {}),
-              codex_runtime:
-                'Claude Code 默认 / env provider 不接入 Codex Runtime；改用配置好的 CodePilot provider 或 Codex Account',
-            };
+          if (isEnvProvider && supportedRuntimes) {
+            const removedRuntimes = supportedRuntimes.filter(r => r !== 'claude_code');
+            if (removedRuntimes.length > 0) {
+              supportedRuntimes = supportedRuntimes.filter(r => r === 'claude_code');
+              unsupportedReasonByRuntime = {
+                ...(unsupportedReasonByRuntime ?? {}),
+                ...(removedRuntimes.includes('codex_runtime')
+                  ? {
+                      codex_runtime:
+                        'Claude Code 默认 / env provider 不接入 Codex Runtime；改用配置好的 CodePilot provider 或 Codex Account',
+                    }
+                  : {}),
+                ...(removedRuntimes.includes('codepilot_runtime')
+                  ? {
+                      codepilot_runtime:
+                        'Claude Code 登录态仅用于 Claude Code 运行时；CodePilot 运行时请使用已配置的 API 服务商或 OAuth 登录',
+                    }
+                  : {}),
+              };
+            }
           }
           return {
             ...normalized,

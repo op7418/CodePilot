@@ -345,8 +345,8 @@ function NewChatPageInner() {
   // aren't dragged back. The unmount cleanup below deactivates the guard and
   // aborts the in-flight send controller.
   const navGuardRef = useRef<FirstTurnNavGuard | null>(null);
-  if (!navGuardRef.current) navGuardRef.current = createFirstTurnNavGuard();
   useEffect(() => {
+    if (!navGuardRef.current) navGuardRef.current = createFirstTurnNavGuard();
     const guard = navGuardRef.current;
     // Re-arm on (re)mount so StrictMode's mount→unmount→remount (whose
     // cleanup deactivates the guard) doesn't leave it permanently dead.
@@ -375,7 +375,9 @@ function NewChatPageInner() {
     const controller = new AbortController();
     // Keep the provider preference intact while failing closed for the current
     // route until MessageInput resolves its model capability descriptor.
-    setEffectiveContext1m(false);
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) setEffectiveContext1m(false);
+    });
     fetch(`/api/providers/options?providerId=${encodeURIComponent(pid)}`, { signal: controller.signal })
       .then(r => r.ok ? r.json() : null)
       .then(data => {
@@ -416,7 +418,9 @@ function NewChatPageInner() {
     // stayed disabled). Reset `modelReady` for the duration of the new
     // fetch so consumers see a definite "still resolving" beat instead
     // of the previous run's verdict.
-    setModelReady(false);
+    void Promise.resolve().then(() => {
+      if (!cancelled) setModelReady(false);
+    });
 
     // Fetch models filtered by the **current** session runtime param —
     // empty pin → 'auto' (server resolves), explicit pin → that value
@@ -1418,8 +1422,16 @@ function NewChatPageInner() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ mode: 'checkin' }),
           })
-            .then(r => r.json())
-            .then(data => router.push(`/chat/${data.session.id}`))
+            .then(async r => {
+              const data = await r.json().catch(() => ({}));
+              if (r.ok && data?.session?.id) {
+                router.push(`/chat/${data.session.id}`);
+              } else if (data?.code === 'NO_CODEPILOT_PROVIDER') {
+                const { showToast } = await import('@/hooks/useToast');
+                showToast({ type: 'error', message: t('assistant.runtimeNoProviderToast') });
+                router.push('/settings/providers');
+              }
+            })
             .catch(() => {});
         } else if (assistantWorkspacePath) {
           setShowWizard(true);

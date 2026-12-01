@@ -11,7 +11,8 @@ import { SettingsCard } from "@/components/patterns/SettingsCard";
 import type { WorkspaceInspectResult } from "@/types";
 import { FilesTabPanel, TaxonomyTabPanel, IndexTabPanel, OrganizeTabPanel } from "./WorkspaceTabPanels";
 import { WorkspaceConfirmDialogs, type ConfirmDialogType } from "./WorkspaceConfirmDialogs";
-import { OnboardingCard, CheckInCard } from "./WorkspaceStatusCards";
+import { OnboardingCard, AssistantRuntimeCard, CheckInCard } from "./WorkspaceStatusCards";
+import { showToast } from "@/hooks/useToast";
 import { OnboardingWizard } from "@/components/assistant/OnboardingWizard";
 import { AssistantAvatar } from "@/components/ui/AssistantAvatar";
 import { MemoryRecordsPanel } from "./MemoryRecordsPanel";
@@ -54,6 +55,8 @@ export function AssistantWorkspaceSection() {
   // branch and this dialog is never shown.
   const [pathPromptOpen, setPathPromptOpen] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
+  const [runtimePickerOpen, setRuntimePickerOpen] = useState(false);
+  const [savingAssistantRoute, setSavingAssistantRoute] = useState(false);
   const [runningHeartbeat, setRunningHeartbeat] = useState(false);
   const [testingNotification, setTestingNotification] = useState(false);
   const [testNotificationStatus, setTestNotificationStatus] = useState<{
@@ -160,18 +163,18 @@ export function AssistantWorkspaceSection() {
   }, []);
 
   useEffect(() => {
-    fetchWorkspace();
+    void Promise.resolve().then(() => fetchWorkspace());
   }, [fetchWorkspace]);
 
   useEffect(() => {
     if (workspace?.path && workspace.valid !== false) {
-      fetchSummary();
+      void Promise.resolve().then(() => fetchSummary());
     }
   }, [workspace?.path, workspace?.valid, fetchSummary]);
 
   useEffect(() => {
-    if (workspace?.path && activeTab === 'taxonomy') fetchTaxonomy();
-    if (workspace?.path && activeTab === 'index') fetchIndexStats();
+    if (workspace?.path && activeTab === 'taxonomy') void Promise.resolve().then(() => fetchTaxonomy());
+    if (workspace?.path && activeTab === 'index') void Promise.resolve().then(() => fetchIndexStats());
   }, [workspace?.path, activeTab, fetchTaxonomy, fetchIndexStats]);
 
   // Execute the actual save + optional auto-navigate
@@ -198,18 +201,21 @@ export function AssistantWorkspaceSection() {
         }
 
         try {
-          const model = typeof window !== 'undefined' ? localStorage.getItem('codepilot:last-model') || '' : '';
-          const provider_id = typeof window !== 'undefined' ? localStorage.getItem('codepilot:last-provider-id') || '' : '';
           const sessionMode = navigateMode === 'reuse' ? 'checkin' : 'onboarding';
           const sessionRes = await fetch("/api/workspace/session", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ mode: sessionMode, model, provider_id }),
+            body: JSON.stringify({ mode: sessionMode }),
           });
           if (sessionRes.ok) {
             const sessionData = await sessionRes.json();
             window.dispatchEvent(new CustomEvent("session-created"));
             router.push(`/chat/${sessionData.session.id}`);
+          } else {
+            const errData = await sessionRes.json().catch(() => ({}));
+            if (errData?.code === 'NO_CODEPILOT_PROVIDER') {
+              showToast({ type: 'error', message: t('assistant.runtimeNoProviderToast' as TranslationKey) });
+            }
           }
         } catch (navErr) {
           console.error("Failed to auto-navigate to session:", navErr);
@@ -498,6 +504,38 @@ export function AssistantWorkspaceSection() {
         </SettingsCard>
       )}
 
+      {/* Assistant Runtime Environment (fixed to CodePilot Runtime) */}
+      {workspace?.path && workspace.valid !== false && (
+        <AssistantRuntimeCard
+          assistantRuntime={workspace.assistantRuntime}
+          pickerOpen={runtimePickerOpen}
+          onPickerOpenChange={setRuntimePickerOpen}
+          savingRoute={savingAssistantRoute}
+          onSelectRoute={async (providerId, modelId) => {
+            setSavingAssistantRoute(true);
+            try {
+              const res = await fetch('/api/settings/workspace', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  assistantProviderId: providerId,
+                  assistantModel: modelId,
+                }),
+              });
+              if (res.ok) {
+                await fetchWorkspace();
+              } else {
+                const err = await res.json().catch(() => ({}));
+                showToast({ type: 'error', message: err?.error || 'Failed to update assistant model' });
+              }
+            } finally {
+              setSavingAssistantRoute(false);
+            }
+          }}
+          onConfigureProviders={() => router.push('/settings/providers')}
+        />
+      )}
+
       {/* Heartbeat is optional and independent from onboarding. */}
       {workspace?.path && workspace.valid !== false && workspace.state && (
         <CheckInCard
@@ -525,6 +563,9 @@ export function AssistantWorkspaceSection() {
               await fetchWorkspace();
             } catch { /* network error — leave UI unchanged */ }
           }}
+          assistantRuntime={workspace.assistantRuntime}
+          onConfigureProviders={() => router.push('/settings/providers')}
+          onChangeModel={() => setRuntimePickerOpen(true)}
           heartbeatStatus={workspace.heartbeat}
           runningNow={runningHeartbeat}
           onRunNow={workspace.heartbeat?.taskId ? async () => {

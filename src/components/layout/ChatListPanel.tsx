@@ -249,7 +249,7 @@ export function ChatListPanel({ open, hasUpdate, readyToInstall }: ChatListPanel
 
   // Fetch on mount
   useEffect(() => {
-    fetchSessions();
+    void Promise.resolve().then(() => fetchSessions());
     return () => {
       abortRef.current?.abort();
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -340,6 +340,32 @@ export function ChatListPanel({ open, hasUpdate, readyToInstall }: ChatListPanel
     }
   };
 
+  const handleCreateAssistantSession = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const res = await fetch("/api/workspace/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "new" }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        window.dispatchEvent(new CustomEvent("session-created"));
+        router.push(`/chat/${data.session.id}`);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        if (data?.code === 'NO_CODEPILOT_PROVIDER') {
+          showToast({ type: 'error', message: t('assistant.runtimeNoProviderToast' as TranslationKey) });
+          router.push('/settings/providers');
+        } else {
+          showToast({ type: 'error', message: t('error.sessionCreateFailed') });
+        }
+      }
+    } catch {
+      showToast({ type: 'error', message: t('error.sessionCreateFailed') });
+    }
+  };
+
   const handleCreateSessionInProject = async (
     e: React.MouseEvent,
     workingDirectory: string
@@ -415,9 +441,9 @@ export function ChatListPanel({ open, hasUpdate, readyToInstall }: ChatListPanel
     // v2: re-initialize with improved logic (pin-aware)
     const initKey = COLLAPSED_INITIALIZED_KEY + '-v2';
     if (currentKeys !== newKeys && !localStorage.getItem(initKey)) {
-      setCollapsedProjects(toCollapse);
       saveCollapsedProjects(toCollapse);
       localStorage.setItem(initKey, "1");
+      void Promise.resolve().then(() => setCollapsedProjects(toCollapse));
     }
   }, [projectGroups, collapsedProjects]);
 
@@ -741,7 +767,7 @@ export function ChatListPanel({ open, hasUpdate, readyToInstall }: ChatListPanel
                     size="icon-xs"
                     className="h-5 w-5 shrink-0 text-muted-foreground hover:text-foreground"
                     title={t('chatList.newConversation')}
-                    onClick={(e) => handleCreateSessionInProject(e, aGroup.workingDirectory)}
+                    onClick={handleCreateAssistantSession}
                   >
                     <CodePilotIcon name="edit" size="sm" aria-hidden />
                   </Button>

@@ -1,6 +1,9 @@
 import { bindAssistantMemory } from '@/lib/memory-binding';
 import { NextRequest, NextResponse } from 'next/server';
-import { resolveAutomaticSessionRoute } from '@/lib/runtime/automatic-session-route';
+import {
+  AutomaticSessionRouteError,
+  resolveAutomaticSessionRoute,
+} from '@/lib/runtime/automatic-session-route';
 
 export async function POST(request: NextRequest) {
   try {
@@ -163,6 +166,9 @@ ${userName ? `I address the user as ${userName}.` : 'I use a friendly, respectfu
   } catch (e) {
     if (e instanceof Error && e.message === 'MEMORY_BINDING_SCOPE_MISMATCH') {
       return NextResponse.json({ error: 'Assistant workspace changed; retry opening the assistant.', code: 'assistant_scope_changed' }, { status: 409 });
+    }
+    if (e instanceof AutomaticSessionRouteError && e.code === 'NO_CODEPILOT_PROVIDER') {
+      return NextResponse.json({ error: e.message, code: e.code }, { status: 409 });
     }
     console.error('[workspace/wizard] POST failed:', e);
     const message = e instanceof Error ? e.message : 'Wizard setup failed';

@@ -33,6 +33,18 @@ export interface IndexStats {
   staleCount: number;
 }
 
+export interface AssistantRuntimeInfo {
+  runtimeId: 'codepilot_runtime';
+  status: 'ready' | 'no_provider' | 'interactive_only';
+  source: 'session' | 'setting' | 'resolved' | 'none';
+  sessionId: string | null;
+  providerId: string | null;
+  providerName: string | null;
+  modelId: string | null;
+  modelDisplayName: string | null;
+  presetKey: string | null;
+}
+
 export interface WorkspaceInfo {
   path: string | null;
   valid?: boolean;
@@ -48,9 +60,11 @@ export interface WorkspaceInfo {
     conflicts: string[];
   };
   state: WorkspaceState | null;
+  assistantRuntime?: AssistantRuntimeInfo;
   heartbeat?: {
     desiredEnabled: boolean;
     actualStatus: string;
+    checklistEmpty?: boolean;
     taskId: string | null;
     nextRun: string | null;
     lastRunStatus: string | null;

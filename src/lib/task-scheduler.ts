@@ -286,6 +286,8 @@ async function executeDueTask(
       } else if (
         out.status === 'skipped_empty'
         || out.status === 'skipped_reconcile_drift'
+        || out.status === 'skipped_no_provider'
+        || out.status === 'skipped_provider_policy'
       ) {
         updateScheduledTask(task.id, {
           last_status: 'skipped',
@@ -893,6 +895,7 @@ async function checkExpiredTasks(): Promise<void> {
   for (const task of activeTasks) {
     if (task.schedule_type === 'once') continue; // once tasks complete themselves
     if (task.permanent) continue; // permanent tasks never expire
+    if (task.source === 'assistant_heartbeat') continue; // heartbeat is permanent and managed by assistant settings
 
     const age = now - new Date(task.created_at).getTime();
     if (age > RECURRING_MAX_AGE_MS) {
@@ -954,7 +957,8 @@ export async function ensureHeartbeatTask(opts: {
     const cadenceChanged = existing.schedule_value !== cronExpr;
     const scheduleDrift = cadenceChanged || existing.status !== 'active';
     const workspaceDrift = !!opts.workspacePath && existing.working_directory !== opts.workspacePath;
-    if (promptDrift || scheduleDrift || workspaceDrift) {
+    const permanentDrift = !existing.permanent;
+    if (promptDrift || scheduleDrift || workspaceDrift || permanentDrift) {
       // Codex P1 — DON'T move next_run forward to the next cron
       // boundary just because we touched the row. If the existing
       // row's next_run is already in the future, leave it alone; if
@@ -967,6 +971,7 @@ export async function ensureHeartbeatTask(opts: {
         prompt: HEARTBEAT_TASK_PROMPT,
         schedule_value: cronExpr,
         status: 'active',
+        permanent: 1,
         working_directory: opts.workspacePath || existing.working_directory,
       };
       // A user cadence change is an explicit scheduling decision, so it

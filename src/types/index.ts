@@ -2261,6 +2261,8 @@ export type TaskRunStatus =
   | 'cancelled'
   | 'skipped_empty'
   | 'skipped_reconcile_drift'
+  | 'skipped_no_provider'
+  | 'skipped_provider_policy'
   | 'blocked';
 
 export const TASK_RUN_STATUS_VALUES: ReadonlyArray<TaskRunStatus> = [
@@ -2271,6 +2273,8 @@ export const TASK_RUN_STATUS_VALUES: ReadonlyArray<TaskRunStatus> = [
   'cancelled',
   'skipped_empty',
   'skipped_reconcile_drift',
+  'skipped_no_provider',
+  'skipped_provider_policy',
   'blocked',
 ];
 

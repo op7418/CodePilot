@@ -46,6 +46,8 @@
 | 17 | 所有 Notification Manager 事件无论 low/normal/urgent 都创建 `electron-native` delivery；Renderer 不消费通知队列，页面 toast 只用于即时操作反馈，不得冒充系统通知 | `notification-manager.ts` + AppShell + native delivery service |
 | 18 | 交互聊天的审批请求与成功完成由服务端 `collectStreamResponse` 单点创建 durable event，覆盖三 Runtime。审批按 request id 去重；完成必须同时满足 successful result、assistant terminal 已持久化、仍持有当前 session lock。Codex `interrupted` / `inProgress` 是 sticky 非成功终态，后续 usage-only result 不得恢复成功。owner check 到 native event/delivery insert 之间不得有 await；失败、停止、autoTrigger 与 stale owner 不得发完成通知。锁屏正文不得含 tool input、路径或模型正文 | collector + `interactive-chat-notifications.ts` + notification manager static DB insert |
 | 19 | notification claim/ack HTTP 面只接受 `electron-native` + Electron Main owner；`renderer-toast` 只保留在 DB 历史/迁移类型中。Settings 的“测试系统通知”使用独立 same-origin Renderer policy，不得借旧 channel 伪装 consumer | notification claim policy + notify claim/ack/test routes |
+| 20 | 助理场景（`user_onboarding`、`user_checkin`、`assistant_heartbeat`）创建会话一律固定绑定 `codepilot_runtime`，绝不回退到 Claude Code 或 Codex 运行时，也排除 `env`（Claude Code 登录态）与 `codex_account`。check-in 与心跳只复用 `runtime_pin='codepilot_runtime'` 的已绑定 user 会话，旧非自研运行时会话原样保留不改写。定时任务（`scheduled_task`）与 IM 桥接（`bridge`）不受此限制 | `automatic-session-route.ts` + `agent-task-runner.ts` + `/api/workspace/session` |
+| 21 | 心跳在创建会话和触达 Provider 边界前执行纯只读 `inspectAssistantRuntimeRoute` 预检：无可用自研运行时服务商以 `skipped_no_provider` 收口，命中 `interactive_only` 预设以 `skipped_provider_policy` 收口；两者均 0 session 写入、0 Provider 边界命中、0 系统通知、不累加 `consecutive_errors`，且不自动关闭用户 desired 开关。心跳任务始终为 `permanent=1`，不受 7 天自动过期影响 | `agent-task-runner.ts` + `task-scheduler.ts` + `WorkspaceStatusCards.tsx` |
 
 ## 3. 改动检查表
 

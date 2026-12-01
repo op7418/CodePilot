@@ -2517,21 +2517,36 @@ export function createSessionHandoff(input: {
  */
 export function getLatestSessionByWorkingDirectory(
   workingDirectory: string,
-  opts?: { includeSources?: ReadonlyArray<'user' | 'task'> },
+  opts?: {
+    includeSources?: ReadonlyArray<'user' | 'task'>;
+    runtimePins?: ReadonlyArray<string>;
+    boundOnly?: boolean;
+  },
 ): ChatSession | undefined {
   const db = getDb();
+  const clauses: string[] = ['working_directory = ?'];
+  const params: unknown[] = [workingDirectory];
+
   const filter = opts?.includeSources;
   if (filter && filter.length > 0) {
     const placeholders = filter.map(() => '?').join(',');
-    return db
-      .prepare(
-        `SELECT * FROM chat_sessions WHERE working_directory = ? AND source IN (${placeholders}) ORDER BY updated_at DESC LIMIT 1`,
-      )
-      .get(workingDirectory, ...filter) as ChatSession | undefined;
+    clauses.push(`source IN (${placeholders})`);
+    params.push(...filter);
+  }
+  const runtimePins = opts?.runtimePins;
+  if (runtimePins && runtimePins.length > 0) {
+    const placeholders = runtimePins.map(() => '?').join(',');
+    clauses.push(`runtime_pin IN (${placeholders})`);
+    params.push(...runtimePins);
+  }
+  if (opts?.boundOnly) {
+    clauses.push("runtime_binding_state = 'bound'");
   }
   return db
-    .prepare('SELECT * FROM chat_sessions WHERE working_directory = ? ORDER BY updated_at DESC LIMIT 1')
-    .get(workingDirectory) as ChatSession | undefined;
+    .prepare(
+      `SELECT * FROM chat_sessions WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT 1`,
+    )
+    .get(...params) as ChatSession | undefined;
 }
 
 export function deleteSession(id: string): boolean {
@@ -6881,6 +6896,8 @@ const ALLOWED_TASK_RUN_STATUSES: ReadonlySet<string> = new Set([
   'cancelled',
   'skipped_empty',
   'skipped_reconcile_drift',
+  'skipped_no_provider',
+  'skipped_provider_policy',
   'blocked',
   // Legacy values still accepted on read; insert path also tolerates
   // them so v6 / Phase 3 Step 3 callers don't break before they're

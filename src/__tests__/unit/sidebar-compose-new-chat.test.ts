@@ -32,16 +32,16 @@ describe('project row new-chat affordance uses the compose (edit) icon, not a ba
 describe('assistant top-level header has a compose new-chat entry', () => {
   it('renders a button that creates a chat in the assistant workspace via the edit icon', () => {
     // The assistant has no folder, so its section header carries the compose
-    // entry; it creates a session in the assistant workspace dir.
+    // entry; it creates a bound CodePilot Runtime session via /api/workspace/session.
     assert.match(
       chatList,
-      /handleCreateSessionInProject\(e, aGroup\.workingDirectory\)/,
-      'assistant header must start a new chat in the assistant workspace',
+      /onClick=\{handleCreateAssistantSession\}/,
+      'assistant header must start a new bound assistant chat via handleCreateAssistantSession',
     );
     // ...and it uses the same compose icon.
     assert.match(
       chatList,
-      /aGroup\.workingDirectory\)[\s\S]{0,160}name="edit"/,
+      /onClick=\{handleCreateAssistantSession\}[\s\S]{0,160}name="edit"/,
       'assistant new-chat entry must use the compose (edit) icon',
     );
   });

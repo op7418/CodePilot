@@ -300,3 +300,8 @@ Provider 或模型切换后，descriptor 必须从同一 runtime-filtered group 
 - Memory 数据、查询、来源和写入由中立服务拥有，Runtime 只包装协议。读写权限分离、显式助理绑定、成功回合事件与验证边界见 [Memory Guardrail](Memory.md)。
 
 - 2026-09-22：可选记忆重排在构造期捕获 identity 故障，不得打断 Runtime 聊天或丢掉基础 Memory 工具。超时/非法输出/异常均明确报告确定性降级；主聊天可用性不依赖辅助 HMAC 文件。
+
+## 2026-12-01：助理固定自研运行时与 Harness 账号边界
+
+- `env`（Claude Code 登录态/CLI 环境）只属于 `claude_code` 运行时，`/api/providers/models`、`validateRuntimeRoute` 与 `resolveAutomaticSessionRoute` 均不得将其暴露给 `codepilot_runtime` 或 `codex_runtime`。
+- 助理场景（`user_onboarding`、`user_checkin`、`assistant_heartbeat`）固定解析到 `codepilot_runtime`，只接受自研运行时可执行的 DB 服务商与已认证的 managed virtual Provider（`openai-oauth`、`xai-oauth`），解析失败抛出 `AutomaticSessionRouteError('NO_CODEPILOT_PROVIDER')`，不回退其他运行时。回归：`assistant-runtime-boundary.test.ts`。
