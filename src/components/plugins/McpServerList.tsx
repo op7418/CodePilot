@@ -281,7 +281,7 @@ export function McpServerList({
             <ExtensionRuntimeMatrixRow matrix={matrices?.[name]} className="mt-0.5" />
 
             {/* Row 4: Real / labeled-estimated impact metrics (only present fields) */}
-            {(toolCount !== undefined || estTokens !== undefined || nativeMetric?.lastConnectMs !== undefined || recentCalls > 0) && (
+            {(toolCount !== undefined || estTokens !== undefined || typeof nativeMetric?.lastConnectMs === 'number' || recentCalls > 0) && (
               <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
                 {toolCount !== undefined && (
                   <span>{t('mcp.toolCount' as TranslationKey, { count: toolCount })}</span>
@@ -296,7 +296,7 @@ export function McpServerList({
                     </span>
                   </>
                 )}
-                {nativeMetric?.lastConnectMs !== undefined && (
+                {typeof nativeMetric?.lastConnectMs === 'number' && (
                   <>
                     {(toolCount !== undefined || (estTokens !== undefined && estTokens > 0)) && <span aria-hidden>·</span>}
                     <Tooltip>
@@ -313,7 +313,7 @@ export function McpServerList({
                 )}
                 {recentCalls > 0 && (
                   <>
-                    {(toolCount !== undefined || (estTokens !== undefined && estTokens > 0) || nativeMetric?.lastConnectMs !== undefined) && <span aria-hidden>·</span>}
+                    {(toolCount !== undefined || (estTokens !== undefined && estTokens > 0) || typeof nativeMetric?.lastConnectMs === 'number') && <span aria-hidden>·</span>}
                     <span>
                       {t('plugins.metrics.recentCalls' as TranslationKey, {
                         turns: recentTurnsSampled,

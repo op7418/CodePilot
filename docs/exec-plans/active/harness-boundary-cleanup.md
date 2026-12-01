@@ -307,10 +307,18 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
 
 ### 阶段 0：基线核实（2026-12-01，只读核实 + 实机浏览器截图）
 
-1. **扩展页 `/plugins` 基线复现**（截图：`screenshots/phase0-plugins-skills.png`、`screenshots/phase0-plugins-mcp.png`、`screenshots/phase0-plugins-cli.png`）：
+1. **扩展页 `/plugins` 基线复现**：
    - **Skills Tab（80 项：市场安装 48 + 插件提供 32）**：卡片上无开关、无删除按钮；点进详情弹窗后有“删除”按钮但无开关。**额外发现**：`GET /api/skills` 未把 `plugin` 来源标为 `editable: false`，导致 `plugin` 技能详情弹窗也显示“删除”按钮，但 `DELETE /api/skills/[name]` 只扫描 `global/project/installed`，点击后会静默返回 404、界面毫无反应（`SkillsManager.handleDelete` 未提示错误）。
    - **MCP Tab（10 项：内置能力 7 + 已安装 3）**：内置 MCP 卡片和详情弹窗均无开关与删除；已安装 MCP 卡片左侧有持久开关（`Switch`），但卡片上无删除入口（删除藏在详情弹窗底部，且 `_source === 'project'` 的项目 MCP 调 `DELETE /api/plugins/mcp/[name]` 会返回 404）。
    - **CLI Tab（16 项已安装：目录工具 8 + 系统检测 8；推荐 4）**：卡片与详情弹窗均无开关、无删除按钮；仅用户手动添加的自定义工具（`customTools`）有删除按钮。
+
+   **阶段 0 基线截图（改动前）**：
+   - Skills Tab 基线：
+     ![阶段 0 Skills tab 基线](./screenshots/phase0-plugins-skills.png)
+   - MCP Tab 基线：
+     ![阶段 0 MCP tab 基线](./screenshots/phase0-plugins-mcp.png)
+   - CLI Tab 基线：
+     ![阶段 0 CLI tab 基线](./screenshots/phase0-plugins-cli.png)
 2. **`resolveAutomaticSessionRoute` 全部 5 个调用方实际得到的运行时**：
    - `src/app/api/claude-sessions/import/route.ts:59`：`callScene='interactive_chat'`，显式传入 `{ runtimeId: 'claude_code' }` → 固定 `claude_code`。
    - `src/app/api/workspace/session/route.ts:40`：`callScene='user_checkin'`，未传 `runtimeId` → 跟随 `getActiveChatRuntime()`（且 `mode === 'checkin'` 时会直接复用助理目录最近一条 `source='user'` 会话，不检查其 `runtime_pin`）。
@@ -343,9 +351,23 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
   - 新增 `src/__tests__/unit/assistant-runtime-boundary.test.ts`（7 项全过：三全局运行时固定 `codepilot_runtime`、排除 `env`/`codex_account`、不复用旧 `claude_code` 会话、`skipped_no_provider` 零边界命中零通知、`interactive_only` 对比一般 API Key / 套餐 Token / ChatGPT OAuth / Grok OAuth、`bridge` 与 `scheduled_task` 仍绑定 `claude_code`、tech-debt #103 `permanent=1` 修复与 Settings API）。
   - 同步更新 `src/__tests__/unit/memory-scope-entrypoints.test.ts` 与 `src/__tests__/unit/sidebar-compose-new-chat.test.ts`。
   - `CODEX_DISABLED=1 npm run test` 全量 `tsc --noEmit` + `test:harness-boundary` + 5719 项单测通过（更新 `sidebar-compose-new-chat.test.ts` 后重跑验证通过）；改动文件在 `npm run lint:colors` 中零违规。
-- **实机 UI 验收（截图已入库）**：
-  - 实机页面与「更换」弹窗：`screenshots/phase1-assistant-live.png`、`screenshots/phase1-assistant-model-picker.png`（确认「助理运行环境」与「心跳检测」卡片结构、不含 Claude Code / Codex）。
-  - 五种心跳状态：`screenshots/phase1-heartbeat-1-scheduled.png`（正常排程）、`screenshots/phase1-heartbeat-2-empty.png`（清单为空）、`screenshots/phase1-heartbeat-3-no-provider.png`（无可用服务商 + 去配置 + 禁用立即检查）、`screenshots/phase1-heartbeat-4-interactive-only.png`（仅限交互使用 + 选择其他模型 + 禁用立即检查）、`screenshots/phase1-heartbeat-5-error.png`（上次检查错误）。
+- **实机 UI 验收（截图已嵌入，供审查）**：
+  - 设置 > 助理页实机态（「助理运行环境」只读 CodePilot 运行时 + 服务商/模型 + 心跳卡片）：
+    ![阶段 1 助理设置页实机态](./screenshots/phase1-assistant-live.png)
+  - 设置 > 助理页「更换」模型弹窗（仅列自研运行时模型，不含 Claude Code / Codex）：
+    ![阶段 1 助理模型更换弹窗](./screenshots/phase1-assistant-model-picker.png)
+  - 助理对话入口（输入框绑定 CodePilot 运行时，模型选择器锁定运行时且仅列 CodePilot 模型）：
+    ![阶段 1 助理对话入口与模型选择器](./screenshots/phase1-assistant-chat-entry.png)
+  - 心跳状态 1 — 正常排程：
+    ![阶段 1 心跳状态：正常排程](./screenshots/phase1-heartbeat-1-scheduled.png)
+  - 心跳状态 2 — 清单为空：
+    ![阶段 1 心跳状态：清单为空](./screenshots/phase1-heartbeat-2-empty.png)
+  - 心跳状态 3 — 无可用服务商（已暂停 + 去配置 + 禁用立即检查）：
+    ![阶段 1 心跳状态：无可用服务商](./screenshots/phase1-heartbeat-3-no-provider.png)
+  - 心跳状态 4 — 服务商仅限交互使用（已暂停 + 选择其他模型 + 禁用立即检查）：
+    ![阶段 1 心跳状态：仅限交互使用](./screenshots/phase1-heartbeat-4-interactive-only.png)
+  - 心跳状态 5 — 上次检查错误：
+    ![阶段 1 心跳状态：上次检查错误](./screenshots/phase1-heartbeat-5-error.png)
   - 说明：真实上游模型发送与 Electron 打包态未在本阶段跑，留作最终发版前 smoke。
 
 ### 阶段 2：额度监控规则（2026-12-01）
@@ -360,6 +382,11 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
   - `src/components/settings/CodexQuotaWidget.tsx`、`src/components/settings/ProviderManager.tsx`：标题下新增来源与读取时间说明（“来自 Codex，刚刚读取”/“来自 Codex，读取于 HH:MM”）及手动「刷新」按钮；无数据时仍不渲染占位条或 0%。
 - **测试通过**：
   - 新增 `src/__tests__/unit/quota-monitoring-boundary.test.ts`（英文倒计时无中文字符、Codex 额度无轮询定时器、额度模块不读 CLI 凭据文件），与 `codex-phase-6-wiring.test.ts` 合计 70 项通过；`eslint` 零错误。
+- **实机 UI 验收（截图已嵌入，供审查）**：
+  - Codex 额度卡（「来自 Codex，刚刚读取」+ 手动「刷新」按钮）与 Claude Code 账号卡对比（无额度区块）：
+    ![阶段 2 Codex 额度来源与刷新按钮](./screenshots/phase2-codex-quota.png)
+  - 英文界面下 `RateLimitBanner`（`5-hour bucket · Used: 100% · Resets in: 2h 34m`，零硬编码中文）：
+    ![阶段 2 英文界面限流横幅](./screenshots/phase2-rate-limit-banner-en.png)
 
 ### 阶段 3：服务商边界与用量统计（2026-12-01）
 
@@ -372,10 +399,15 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
   - 重命名不变性验证：`claude-code-presets-freeze.test.ts` 断言 Official / Code Plan / Third-party / Image 四类服务商改名后分组不变。
   - 用量统计反例验证：新增 `src/__tests__/unit/usage-stats-boundary.test.ts`，断言 `all` / `claude_code` / `codepilot_runtime` / `codex_runtime` / `unknown` 筛选结果互异、历史无 pin 数据归 `unknown`、每日分组按真实 `model` 而非 `provider_name`、且 UI 不含费用卡片/图表。
   - 同步更新 `codex-phase-6-wiring.test.ts` 与 `xai-oauth-ui.test.ts`，并通过全量 `CODEX_DISABLED=1 npm run test` + `eslint` 零错误。
-- **实机 UI 验收（截图已入库）**：
-  - `screenshots/phase3-providers-logged-in.png`（Harness 账号已就绪/已登录态 + Codex 额度来源/刷新 + API 服务商）
-  - `screenshots/phase3-providers-logged-out.png`（Claude Code 未安装 + Codex 未登录含登录/管理按钮 + API 服务商）
-  - `screenshots/phase3-usage.png`（实机 DB 365D 数据：四张 Token/缓存/命中率/会话数卡片、运行时筛选、按真实模型图例、输入/输出/缓存日分布、无任何金额展示）
+- **实机 UI 验收（截图已嵌入，供审查）**：
+  - 服务商页两层分组（已登录态：Harness 账号含 Claude Code / Codex 额度来源与刷新 + API 服务商五类子分组）：
+    ![阶段 3 服务商页两层分组（已登录态）](./screenshots/phase3-providers-logged-in.png)
+  - 服务商页两层分组（未登录态：Claude Code 未安装 + Codex 未登录含登录/管理入口 + API 服务商）：
+    ![阶段 3 服务商页两层分组（未登录态）](./screenshots/phase3-providers-logged-out.png)
+  - 用量页（实机 DB 365D 全部运行时：四张 Token/缓存/命中率/会话数卡片、运行时筛选、按真实模型图例、输入/输出/缓存日分布、无任何金额展示）：
+    ![阶段 3 用量页（纯 Token/缓存统计，全部运行时）](./screenshots/phase3-usage.png)
+  - 用量页运行时筛选反例（切换 `Claude Code` 后总 Token 从 23.51M 变为 20.11M，会话数与图表同步收敛）：
+    ![阶段 3 用量页（按 Claude Code 运行时筛选）](./screenshots/phase3-usage-runtime-filtered.png)
 
 ### 阶段 4：扩展管理与影响可见性（2026-12-01）
 
@@ -393,10 +425,24 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
   - Guardrail 定稿：`docs/guardrails/MCP.md` 从 stub 正式写实为 Active 契约。
 - **测试通过**：
   - 新增 `src/__tests__/unit/extension-management-boundary.test.ts`（8 项全过：MCP 开关驱动矩阵变化、内置 MCP 矩阵、Skill 停用排除 CodePilot 且不动文件 + 标记 Claude Code 不受控、`plugin` 只读修复、CLI 开关/移除、Native MCP 连接耗时与 token 估算实测、本轮挂载跨运行时/停用反例、MCP 状态药丸 i18n），`mcp-connection-manager.test.ts` 与 `chat-static-graph.test.ts` 全部通过；全量 pre-commit `eslint` + `tsc --noEmit` + 全量单测通过。
-- **实机 UI 验收（截图已入库）**：
-  - `screenshots/phase4-plugins-skills.png`（Skills tab 统一卡片、运行时筛选、近 20 轮真实调用次数）
-  - `screenshots/phase4-plugins-mcp.png`（MCP tab 内置 + 已安装卡片、三运行时圆点、无活动会话「打开一个对话后可查看」）
-  - `screenshots/phase4-plugins-cli.png`（CLI tab 开关、`⋯` 菜单、三运行时圆点）
-  - `screenshots/phase4-plugins-filter-codex.png`（切换「在 Codex 中生效」后 MCP 从 10 项收敛为 Codex 真实注入的 5 项内置能力）
-  - `screenshots/phase4-plugins-readonly-menu.png`（只读 `plugin` 技能 `⋯` 菜单中删除置灰并展示「只读 — 由插件提供，不可在此删除」）
-  - `screenshots/phase4-chat-turn-mounts.png`（对话上下文弹窗内「本轮挂载」展示已启用 MCP、Skills 估算 token 及「管理扩展」入口）
+- **实机 UI 验收（截图已嵌入，供审查；截屏核验顺手修复了 `lastConnectMs === null` 显示 `连接 null ms` 及暗色模式下 `AlertDialogAction` 破坏性按钮白字白底两处视觉问题）**：
+  - Skills tab（统一四行卡片、开关、`⋯` 菜单、三运行时矩阵、估算 Token 与近 20 轮真实调用次数）：
+    ![阶段 4 Skills tab 统一卡片](./screenshots/phase4-plugins-skills.png)
+  - Skill 停用态与不受控提示（停用后 CodePilot 变空心，Claude Code 标琥珀圆点且悬停说明「此运行时不受开关控制」）：
+    ![阶段 4 Skill 停用态与 Claude Code 不受控提示](./screenshots/phase4-plugins-skill-disabled.png)
+  - 只读 `plugin` 技能 `⋯` 菜单（删除置灰并展示「只读 — 由插件提供，不可在此删除」）：
+    ![阶段 4 只读插件技能删除置灰菜单](./screenshots/phase4-plugins-readonly-menu.png)
+  - MCP tab（无活动会话态：内置 + 已安装卡片、三运行时圆点、无活动会话提示「打开一个对话后可查看」）：
+    ![阶段 4 MCP tab 无活动会话态](./screenshots/phase4-plugins-mcp.png)
+  - MCP tab（有活动会话态：中文化状态药丸「已连接 / 连接失败 / 需要授权」、CodePilot 实测连接耗时 145 ms、工具数与估算 Token）：
+    ![阶段 4 MCP tab 活动会话运行态与实测耗时](./screenshots/phase4-plugins-mcp-live-status.png)
+  - MCP 详情弹窗（中文化状态药丸 + 无原生实测耗时时展示「连接耗时：此运行时不提供」）：
+    ![阶段 4 MCP 详情弹窗](./screenshots/phase4-plugins-mcp-detail.png)
+  - 页顶运行时筛选反例（切换「在 Codex 中生效」后 MCP 从 10 项收敛为 Codex 真实注入的 5 项内置能力）：
+    ![阶段 4 按 Codex 运行时筛选 MCP](./screenshots/phase4-plugins-filter-codex.png)
+  - CLI tab（统一四行卡片、开关、`⋯` 菜单、三运行时圆点）：
+    ![阶段 4 CLI tab 统一卡片](./screenshots/phase4-plugins-cli.png)
+  - CLI「从 CodePilot 移除」二次确认弹窗（明确说明本机程序仍在、不会被卸载）：
+    ![阶段 4 CLI 从 CodePilot 移除确认弹窗](./screenshots/phase4-plugins-cli-remove-dialog.png)
+  - 对话内「本轮挂载」（上下文弹窗内展示已启用 MCP、Skills 估算 Token 及「管理扩展」入口）：
+    ![阶段 4 对话上下文弹窗本轮挂载](./screenshots/phase4-chat-turn-mounts.png)

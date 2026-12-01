@@ -518,7 +518,7 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
           <AlertDialogAction
-            className="bg-destructive text-white hover:bg-destructive/90"
+            variant="destructive"
             onClick={() => {
               if (deleteTargetName) {
                 void handleDelete(deleteTargetName);

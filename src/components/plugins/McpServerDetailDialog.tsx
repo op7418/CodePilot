@@ -191,7 +191,7 @@ export function McpServerDetailDialog({
                 {commandLine}
               </p>
               <p className="text-[11px] text-muted-foreground mt-2">
-                {nativeMetric?.lastConnectMs !== undefined
+                {typeof nativeMetric?.lastConnectMs === "number"
                   ? `${t("plugins.metrics.connectMs" as TranslationKey, { ms: nativeMetric.lastConnectMs })}（${t("plugins.metrics.connectMsTooltip" as TranslationKey)}）`
                   : t("plugins.metrics.latencyUnsupported" as TranslationKey)}
               </p>

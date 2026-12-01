@@ -272,7 +272,7 @@ export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
+              variant="destructive"
               onClick={() => {
                 if (deleteTarget) {
                   void handleDelete(deleteTarget);
