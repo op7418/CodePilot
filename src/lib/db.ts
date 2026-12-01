@@ -5552,7 +5552,27 @@ export function deactivateAllProviders(): void {
 // Token Usage Statistics
 // ==========================================
 
-export function getTokenUsageStats(days: number = 30, now?: Date): {
+export type UsageRuntimeFilter = 'all' | 'claude_code' | 'codepilot_runtime' | 'codex_runtime' | 'unknown';
+
+const USAGE_RUNTIME_EXPR = `
+  COALESCE(
+    CASE
+      WHEN json_extract(m.token_usage, '$.normalized.runtimeId') IN ('claude_code', 'codepilot_runtime', 'codex_runtime')
+      THEN json_extract(m.token_usage, '$.normalized.runtimeId')
+    END,
+    CASE
+      WHEN s.runtime_pin IN ('claude_code', 'codepilot_runtime', 'codex_runtime')
+      THEN s.runtime_pin
+    END,
+    'unknown'
+  )
+`;
+
+export function getTokenUsageStats(
+  days: number = 30,
+  now?: Date,
+  options?: { runtime?: UsageRuntimeFilter },
+): {
   summary: {
     total_input_tokens: number;
     total_output_tokens: number;
@@ -5567,11 +5587,15 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
     cache_eligible_turns: number;
     cache_rate_complete: boolean;
   };
+  available_runtimes: Array<'claude_code' | 'codepilot_runtime' | 'codex_runtime' | 'unknown'>;
   daily: Array<{
     date: string;
     model: string;
     input_tokens: number;
     output_tokens: number;
+    uncached_input_tokens: number;
+    cache_read_tokens: number;
+    cache_creation_tokens: number;
     cost: number | null;
     cost_legacy: boolean;
     cohort: 'stable_owner' | 'handoff';
@@ -5582,6 +5606,21 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
   // Window boundary: localDayStartAsUTC computes the UTC equivalent of
   // "local midnight N days ago" using Date methods, which are DST-aware.
   const windowStartUTC = localDayStartAsUTC(days - 1, now);
+  const runtimeFilter = options?.runtime && options.runtime !== 'all' ? options.runtime : null;
+  const runtimeWhere = runtimeFilter ? ` AND ${USAGE_RUNTIME_EXPR} = ?` : '';
+  const queryParams = runtimeFilter ? [windowStartUTC, runtimeFilter] : [windowStartUTC];
+
+  const runtimeRows = db.prepare(`
+    SELECT DISTINCT ${USAGE_RUNTIME_EXPR} AS runtime
+    FROM messages m
+    LEFT JOIN chat_sessions s ON m.session_id = s.id
+    WHERE m.token_usage IS NOT NULL
+      AND json_valid(m.token_usage) = 1
+      AND json_type(m.token_usage, '$.input_tokens') IN ('integer', 'real')
+      AND json_type(m.token_usage, '$.output_tokens') IN ('integer', 'real')
+      AND m.created_at >= ?
+  `).all(windowStartUTC) as Array<{ runtime: 'claude_code' | 'codepilot_runtime' | 'codex_runtime' | 'unknown' }>;
+  const available_runtimes = runtimeRows.map((r) => r.runtime);
 
   const rawSummary = db.prepare(`
     SELECT
@@ -5623,12 +5662,13 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
         AND json_type(m.token_usage, '$.normalized.cacheReadInputTokens') IN ('integer', 'real')
         THEN 1 END) AS cache_eligible_turns
     FROM messages m
+    LEFT JOIN chat_sessions s ON m.session_id = s.id
     WHERE m.token_usage IS NOT NULL
       AND json_valid(m.token_usage) = 1
       AND json_type(m.token_usage, '$.input_tokens') IN ('integer', 'real')
       AND json_type(m.token_usage, '$.output_tokens') IN ('integer', 'real')
-      AND m.created_at >= ?
-  `).get(windowStartUTC) as {
+      AND m.created_at >= ?${runtimeWhere}
+  `).get(...queryParams) as {
     total_input_tokens: number | null;
     total_output_tokens: number | null;
     total_sessions: number;
@@ -5660,20 +5700,37 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
       && rawSummary.cache_eligible_turns === rawSummary.usage_turns,
   };
 
-  // Daily bucketing: fetch raw rows and aggregate by local date in JS.
-  // This handles DST correctly because getLocalDateString uses Date's
-  // local-time methods, which account for the historical DST offset at
-  // each message's timestamp — unlike a single SQL offset modifier.
+  // Daily bucketing: fetch raw rows and aggregate by (local date, actual model) in JS.
+  // Model key uses per-turn normalized.modelId first, then session.model, never provider_name,
+  // so the chart grouping matches its "by model" legend honestly.
   const rawRows = db.prepare(`
     SELECT
       m.created_at,
-      CASE
-        WHEN COALESCE(NULLIF(s.provider_name, ''), '') != ''
-        THEN s.provider_name
-        ELSE COALESCE(NULLIF(s.model, ''), 'unknown')
-      END AS model,
+      COALESCE(
+        NULLIF(json_extract(m.token_usage, '$.normalized.modelId'), ''),
+        NULLIF(s.model, ''),
+        'unknown'
+      ) AS model,
       json_extract(m.token_usage, '$.input_tokens') AS input_tokens,
       json_extract(m.token_usage, '$.output_tokens') AS output_tokens,
+      COALESCE(
+        CASE WHEN json_extract(m.token_usage, '$.normalized.schemaVersion') = 2
+          AND json_type(m.token_usage, '$.normalized.uncachedInputTokens') IN ('integer', 'real')
+        THEN json_extract(m.token_usage, '$.normalized.uncachedInputTokens') END,
+        json_extract(m.token_usage, '$.input_tokens')
+      ) AS uncached_input_tokens,
+      COALESCE(
+        CASE WHEN json_extract(m.token_usage, '$.normalized.schemaVersion') = 2
+          AND json_type(m.token_usage, '$.normalized.cacheReadInputTokens') IN ('integer', 'real')
+        THEN json_extract(m.token_usage, '$.normalized.cacheReadInputTokens') END,
+        0
+      ) AS cache_read_tokens,
+      COALESCE(
+        CASE WHEN json_extract(m.token_usage, '$.normalized.schemaVersion') = 2
+          AND json_type(m.token_usage, '$.normalized.cacheWriteInputTokens') IN ('integer', 'real')
+        THEN json_extract(m.token_usage, '$.normalized.cacheWriteInputTokens') END,
+        0
+      ) AS cache_creation_tokens,
       CASE
         WHEN json_extract(m.token_usage, '$.normalized.schemaVersion') = 2
           AND json_extract(m.token_usage, '$.normalized.costSource') IN ('provider_reported', 'versioned_price_snapshot')
@@ -5695,12 +5752,15 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
       AND json_valid(m.token_usage) = 1
       AND json_type(m.token_usage, '$.input_tokens') IN ('integer', 'real')
       AND json_type(m.token_usage, '$.output_tokens') IN ('integer', 'real')
-      AND m.created_at >= ?
-  `).all(windowStartUTC) as Array<{
+      AND m.created_at >= ?${runtimeWhere}
+  `).all(...queryParams) as Array<{
     created_at: string;
     model: string;
     input_tokens: number;
     output_tokens: number;
+    uncached_input_tokens: number;
+    cache_read_tokens: number;
+    cache_creation_tokens: number;
     cost: number | null;
     cost_legacy: number;
     cohort: 'stable_owner' | 'handoff';
@@ -5710,6 +5770,9 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
   const buckets = new Map<string, {
     input_tokens: number;
     output_tokens: number;
+    uncached_input_tokens: number;
+    cache_read_tokens: number;
+    cache_creation_tokens: number;
     known_cost: number;
     usage_turns: number;
     cost_known_turns: number;
@@ -5725,6 +5788,9 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
     if (existing) {
       existing.input_tokens += row.input_tokens;
       existing.output_tokens += row.output_tokens;
+      existing.uncached_input_tokens += row.uncached_input_tokens;
+      existing.cache_read_tokens += row.cache_read_tokens;
+      existing.cache_creation_tokens += row.cache_creation_tokens;
       existing.usage_turns += 1;
       if (row.cost !== null) {
         existing.known_cost += row.cost;
@@ -5735,6 +5801,9 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
       buckets.set(key, {
         input_tokens: row.input_tokens,
         output_tokens: row.output_tokens,
+        uncached_input_tokens: row.uncached_input_tokens,
+        cache_read_tokens: row.cache_read_tokens,
+        cache_creation_tokens: row.cache_creation_tokens,
         known_cost: row.cost ?? 0,
         usage_turns: 1,
         cost_known_turns: row.cost === null ? 0 : 1,
@@ -5749,6 +5818,9 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
     model: string;
     input_tokens: number;
     output_tokens: number;
+    uncached_input_tokens: number;
+    cache_read_tokens: number;
+    cache_creation_tokens: number;
     cost: number | null;
     cost_legacy: boolean;
     cohort: 'stable_owner' | 'handoff';
@@ -5760,6 +5832,9 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
       model,
       input_tokens: val.input_tokens,
       output_tokens: val.output_tokens,
+      uncached_input_tokens: val.uncached_input_tokens,
+      cache_read_tokens: val.cache_read_tokens,
+      cache_creation_tokens: val.cache_creation_tokens,
       cost: val.cost_known_turns === val.usage_turns ? val.known_cost : null,
       cost_legacy: val.cost_legacy,
       cohort: val.cohort,
@@ -5767,7 +5842,7 @@ export function getTokenUsageStats(days: number = 30, now?: Date): {
   }
   daily.sort((a, b) => a.date.localeCompare(b.date));
 
-  return { summary, daily };
+  return { summary, available_runtimes, daily };
 }
 
 // ==========================================

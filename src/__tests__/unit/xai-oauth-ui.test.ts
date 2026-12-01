@@ -16,9 +16,14 @@ const zhSrc = readFileSync(
   'utf8',
 );
 
+const groupingSource = readFileSync(
+  path.resolve(__dirname, '../../lib/provider-grouping.ts'),
+  'utf8',
+);
+
 describe('xAI dual-channel Settings contract', () => {
   it('keeps API Key and OAuth as distinct user-visible entries', () => {
-    assert.match(source, /OFFICIAL_DIRECT_API_KEYS[\s\S]*'xai'/);
+    assert.match(groupingSource, /OFFICIAL_DIRECT_API_KEYS[\s\S]*'xai'/);
     assert.match(source, /key:\s*'xai-oauth'/);
     assert.match(source, /name:\s*'Grok Build OAuth'/);
     assert.match(source, /provider\.mgr\.xaiOAuthDesc/);
@@ -58,10 +63,10 @@ describe('xAI dual-channel Settings contract', () => {
   });
 
   it('does not fabricate a quota, percentage, or plan name for xAI OAuth', () => {
-    const xaiCard = source.slice(
-      source.indexOf("{xaiAuth?.authenticated && ("),
-      source.indexOf("{codexAccount?.kind === 'logged_in'", source.indexOf("{xaiAuth?.authenticated && (")),
-    );
+    const start = source.indexOf("{xaiAuth?.authenticated && (");
+    const end = source.indexOf("onDelete={handleXaiLogout}", start);
+    assert.ok(start !== -1 && end > start, 'xAI OAuth card block must exist');
+    const xaiCard = source.slice(start, end + "onDelete={handleXaiLogout}".length);
     assert.doesNotMatch(xaiCard, /quota|remaining|percentage|\bPro\b|\bPremium\b/i);
     assert.match(xaiCard, /provider\.mgr\.billingSource/);
     assert.match(enSrc, /'provider\.mgr\.billingSource':\s*'Billing source'/);

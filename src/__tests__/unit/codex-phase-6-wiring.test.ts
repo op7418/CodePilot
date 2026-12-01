@@ -272,14 +272,10 @@ describe('ProviderManager — Codex Account virtual card (IA correction)', () =>
     assert.match(mgrSrc, /import\s*\{\s*CodexQuotaWidget\s*\}\s*from\s*["']\.\/CodexQuotaWidget["']/);
   });
 
-  it('Codex Account card renders alongside OAuth virtual providers when logged in', () => {
-    // The OAuth section header must trigger when OpenAI, xAI, OR Codex is
-    // connected — regressing this means a virtual-provider user would
-    // see no card at all.
-    assert.match(
-      mgrSrc,
-      /openaiAuth\?\.authenticated\s*\|\|\s*xaiAuth\?\.authenticated\s*\|\|\s*codexAccount\?\.kind\s*===\s*['"]logged_in['"]/,
-    );
+  it('Codex Account card renders in the top-level Harness Accounts section when logged in', () => {
+    // Phase 3 two-tier IA: Harness accounts (Claude Code + Codex) live in the
+    // dedicated top-level section, while OpenAI/xAI OAuth remain in API Providers.
+    assert.match(mgrSrc, /data-testid="harness-accounts-section"/);
     assert.match(mgrSrc, /codexAccount\?\.kind\s*===\s*['"]logged_in['"][\s\S]{0,500}<ProviderCard/);
   });
 

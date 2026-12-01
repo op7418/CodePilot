@@ -18,36 +18,36 @@ Settings > Providers 是 CodePilot 的"服务资产中心"，所有 provider 的
 
 ## 2. Settings > Providers 信息架构契约
 
-### 2.1 默认页只显示已连接
+### 2.1 默认页结构：两层分组（Harness 账号 + API 服务商）
 
-不变量：进 Settings > Providers 默认页**只**展示用户已连接的服务，**不**展示"未添加但可添加"。后者由 Add Service 全屏对话框承载。
+不变量：进 Settings > Providers 默认页顶层分成两块：
+1. **Harness 账号**（副标题：使用各家官方客户端和你的登录状态）：固定展示 Claude Code、Codex 两个官方客户端账号卡（已登录 / 未登录 / 未安装状态均可见），仅展示登录状态、CLI 版本、（仅 Codex）额度与管理入口，**不提供 API Key 输入框**。
+2. **API 服务商**（副标题：用于 CodePilot 运行时的 Key 和登录）：**只**展示用户已连接的 API 服务与 OAuth 登录，**不**展示"未添加但可添加"；后者由 `[+ 添加]` 打开的 Add Service 全屏对话框承载。
 
-为什么：早期版本曾把所有 preset 平铺当快捷入口，新用户分不清"哪些我已经连了"。已连接 vs 未添加是两件事。
+落点：`ProviderManager.tsx`（`harness-accounts-section` + `api-providers-section`）。
 
-落点：`ProviderManager.tsx` `Section 1`。判定：DB providers + OAuth authenticated。env provider 单独显示（`已连接服务` 段标 `Claude Code` / `Source: 环境变量`）。
+### 2.2 API 服务商块内按五类子分组渲染
 
-### 2.2 已连接服务必须按五类分组渲染
-
-| 分组 | 来源 | 触发条件 |
+| 子分组 | 来源 | 触发条件 |
 |---|---|---|
-| 授权登录 | OAuth virtual providers | OpenAI/xAI OAuth 已登录或 Codex Account 已登录 |
+| 授权登录 | OAuth virtual providers | OpenAI (ChatGPT) OAuth 或 Grok Build OAuth 已登录（不加额外风险标签） |
 | 官方 API | 第一方直连 API | identity 命中 `OFFICIAL_DIRECT_API_KEYS` |
 | Code Plan | Coding Plan / Token Plan 等套餐 | identity 命中 `CODING_PLAN_KEYS` |
-| 第三方接入 | `claude_code_experimental` (anthropic-thirdparty wildcard / 不匹配预设) | `!matched \|\| matched.key.includes('thirdparty')` |
-| 图片服务商 | `gemini-image` / `openai-image` provider_type | `provider_type === 'gemini-image' \|\| 'openai-image'` |
+| 第三方接入 | 第三方兼容网关 / 中转 / 本地服务 | 其余未命中前两类的文本 provider |
+| 图片服务商 | `gemini-image` / `openai-image` provider_type 或 Grok 媒体 | `provider_type === 'gemini-image' \|\| 'openai-image'` 或已授权 `xai-oauth` |
 
-不变量：分组判定**必须**走共享 preset identity resolver + `provider_type`，不要用 `provider.name` 或自行做 URL first-match。用户重命名 provider 不能破坏分组；显式 identity 与 endpoint/protocol 不一致时必须报 invalid，不能降级成另一个品牌。
+不变量：分组判定**必须**走共享 preset identity resolver（`resolveProviderPresetIdentity`）+ `provider_type`（实现：`categorizeConnectedApiProvider`），不要用 `provider.name` 或自行做 URL first-match。用户重命名 provider 不能破坏分组；显式 identity 与 endpoint/protocol 不一致时必须报 invalid，不能降级成另一个品牌。
 
 ### 2.3 Add Service 5 类分类
 
-不变量：Add Service 对话框分五类入口，与已连接服务分组**对齐**：
+不变量：Add Service 对话框分五类入口，与 API 服务商的五类子分组**对齐**：
 1. 授权登录（OAuth）
 2. 官方 API
 3. Code Plan / Token Plan
 4. 第三方接入
 5. 图片服务商
 
-实施：`ProviderManager.tsx` Add Service Modal 用 `category !== 'media' && !isThirdpartyPreset(p)` / `category !== 'media' && isThirdpartyPreset(p)` / `category === 'media'` 划分；OAuth 单独走 `oauthEntries` 数组。
+新增预设一律只面向 CodePilot 运行时，不再出现"可用于 Claude Code"等表述；已有预设的运行时可用性标注保持真实。
 
 OAuth 已登录的 entry 必须显示**置灰** + "已登录"标签，**不能**隐藏（隐藏会让用户找不到入口，以为还没登录过）。xAI API Key 与 xAI OAuth 是两条独立渠道：API Key 是 DB provider，OAuth 是 virtual provider；两者可以同时存在，不能相互覆盖或冒充。
 
@@ -242,6 +242,7 @@ UI 展示在 Models 页 row 上的 source badge。删除按钮**仅**对 `source
 
 ## 9. 设计决策日志
 
+- **2026-12-01** 冻结 Claude Code 下的第三方预设：新增第三方模型只进 CodePilot 运行时，不再新增 Claude Code 第三方预设（由 `src/__tests__/unit/claude-code-presets-freeze.test.ts` 快照钉住）；已有预设全部保持现状不动。同步将 Settings > Providers 收口为顶层两块：「Harness 账号」（Claude Code、Codex，含 CLI 版本、登录态与 Codex 额度，无 API Key 输入框）和「API 服务商」（保留原五类子分组，ChatGPT / Grok OAuth 位于授权登录子分组且不加额外风险标签）。
 - **2026-09-04** Windows 用户反馈经 macOS 隔离复现后，只修确定的冲突恢复 UI 缺口：原按钮只关闭弹窗，hidden 行仍被默认 enabled 筛选挡住。新增清筛选、滚动、聚焦与短暂高亮，双语文案说明角色映射与模型记录独立；用户真实旧行来源待确认，身份判定与数据迁移保护保持原合同。
 
 - **2026-04-25** 已连接服务默认页**不**展示未添加 — 解决"用户分不清自己连了哪些"。Add Service 单独入口

@@ -1,7 +1,7 @@
 # Harness 边界收口：助理运行时、额度、服务商边界、扩展管理
 
 > 创建时间：2026-12-01
-> 状态：🚧 实施中（阶段 0、1、2 已完成，等待阶段 3 用量统计问题举例后继续）
+> 状态：🚧 实施中（阶段 0、1、2、3 已完成，准备进入阶段 4）
 > 执行者：Gemini；每个阶段完成后回写本文件的状态表和"验证记录"
 > 后续：本计划全部完成后再立项接入 Antigravity Runtime，本计划不接任何新 Runtime
 
@@ -42,7 +42,7 @@ Google 在 Antigravity 附加条款第 6 条里把"第三方 UI 包装官方 har
 | 0 | 基线核实 | ✅ 已完成 |
 | 1 | 助理固定自研运行时 + 心跳状态说清原因 | ✅ 已完成 |
 | 2 | 额度监控规则 | ✅ 已完成 |
-| 3 | 服务商边界与用量统计 | ⬜ 未开始 |
+| 3 | 服务商边界与用量统计 | ✅ 已完成 |
 | 4 | 扩展管理与影响可见性 | ⬜ 未开始 |
 
 ## 执行约定
@@ -300,6 +300,7 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
 - **2026-12-01 IM 桥接不限制。**
 - **2026-12-01 套餐 Token 不额外禁止用于心跳。** 没有出现问题就不管；已有的 `interactive_only` 预设保持现状。以后某家明确禁止后台调用，在该预设上单独标注。
 - **2026-12-01 ChatGPT 登录、Grok 登录不设限、不加标签。** 官方允许在第三方客户端使用。
+- **2026-12-01 用量页完全移除费用/金额统计，只保留真实 Token 与缓存统计。** 阶段 0 证实各运行时与订阅/套餐下的 `cost_usd` 口径不准且覆盖不全；用户拍板用量页不再展示任何金额/费用卡片或费用图表，只统计：总 Token（输入 / 输出）、缓存 Token（读取 / 写入）、缓存命中率、会话数（含回复轮次），并按真实模型分组与按运行时筛选。
 - 以上四条让阶段 1 的范围收窄为"助理固定自研运行时"，不再按凭据类别做门禁。
 
 ## 验证记录
@@ -359,3 +360,19 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
   - `src/components/settings/CodexQuotaWidget.tsx`、`src/components/settings/ProviderManager.tsx`：标题下新增来源与读取时间说明（“来自 Codex，刚刚读取”/“来自 Codex，读取于 HH:MM”）及手动「刷新」按钮；无数据时仍不渲染占位条或 0%。
 - **测试通过**：
   - 新增 `src/__tests__/unit/quota-monitoring-boundary.test.ts`（英文倒计时无中文字符、Codex 额度无轮询定时器、额度模块不读 CLI 凭据文件），与 `codex-phase-6-wiring.test.ts` 合计 70 项通过；`eslint` 零错误。
+
+### 阶段 3：服务商边界与用量统计（2026-12-01）
+
+- **代码与文档改完**：
+  - **冻结 Claude Code 第三方预设**：新增 `src/__tests__/unit/claude-code-presets-freeze.test.ts` 锁定当前 23 个 `claude_code` 可执行预设快照与非冻结预设不得宣称 Claude Code 兼容；同步记录至 `docs/guardrails/ProviderManagement.md` §9。已有预设全部未动。
+  - **服务商页两层分组**：抽取纯分组模块 `src/lib/provider-grouping.ts`（走共享 `resolveProviderPresetIdentity` + `provider_type`，不读 `provider.name`）；改写 `src/components/settings/ProviderManager.tsx`、`src/i18n/zh.ts`、`src/i18n/en.ts` 与 `docs/guardrails/ProviderManagement.md` §2.1–2.3，顶层拆分为「Harness 账号」（Claude Code + Codex，含 CLI 版本、登录态、Codex 额度、管理/登录/登出，无 API Key 输入框）与「API 服务商」（保留原五类子分组，ChatGPT / Grok OAuth 位于授权登录且无风险标签）。
+  - **用量统计（按用户拍板移除金额，仅留 Token 与缓存）**：`src/lib/db.ts`（`getTokenUsageStats` 新增 `runtime` 筛选与 `available_runtimes`、每日分组键改为真实 `normalized.modelId -> s.model` 不再错用 `provider_name`、返回无重复计数的 `uncached_input_tokens` / `cache_read_tokens` / `cache_creation_tokens`）、`src/app/api/usage/stats/route.ts`（支持 `?runtime=` 参数）、`src/components/settings/UsageStatsSection.tsx`（移除总费用卡与每日费用图，保留总 Token / 缓存 Token / 缓存命中率 / 会话数四张 KPI 卡 + 运行时筛选 + 每日按模型堆叠图 + 每日输入/输出/缓存堆叠图 + 365 天活跃度热力图，并顺手修复原有 React Compiler `set-state-in-effect` eslint 报错）。
+- **测试通过**：
+  - 冻结测试反例实测：向 `VENDOR_PRESETS` 临时插入假 `anthropic` 预设后 `claude-code-presets-freeze.test.ts` 立即失败并输出决策提示；移除后通过。
+  - 重命名不变性验证：`claude-code-presets-freeze.test.ts` 断言 Official / Code Plan / Third-party / Image 四类服务商改名后分组不变。
+  - 用量统计反例验证：新增 `src/__tests__/unit/usage-stats-boundary.test.ts`，断言 `all` / `claude_code` / `codepilot_runtime` / `codex_runtime` / `unknown` 筛选结果互异、历史无 pin 数据归 `unknown`、每日分组按真实 `model` 而非 `provider_name`、且 UI 不含费用卡片/图表。
+  - 同步更新 `codex-phase-6-wiring.test.ts` 与 `xai-oauth-ui.test.ts`，并通过全量 `CODEX_DISABLED=1 npm run test` + `eslint` 零错误。
+- **实机 UI 验收（截图已入库）**：
+  - `screenshots/phase3-providers-logged-in.png`（Harness 账号已就绪/已登录态 + Codex 额度来源/刷新 + API 服务商）
+  - `screenshots/phase3-providers-logged-out.png`（Claude Code 未安装 + Codex 未登录含登录/管理按钮 + API 服务商）
+  - `screenshots/phase3-usage.png`（实机 DB 365D 数据：四张 Token/缓存/命中率/会话数卡片、运行时筛选、按真实模型图例、输入/输出/缓存日分布、无任何金额展示）

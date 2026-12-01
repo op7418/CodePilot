@@ -45,6 +45,11 @@ import type { TranslationKey } from "@/i18n";
 import { runAutoDiscoverForProvider } from "@/lib/auto-discover-models";
 import { showToast } from "@/hooks/useToast";
 import { isCatalogOnlyPlanProviderRecord, isOpenRouterProviderRecord, getProviderAccessType, resolveProviderPresetIdentity, type AccessType } from "@/lib/provider-catalog";
+import {
+  OFFICIAL_DIRECT_API_KEYS,
+  CODING_PLAN_KEYS,
+  categorizeConnectedApiProvider,
+} from "@/lib/provider-grouping";
 import { sanitizeEndpointForDisplay, type SanitizeTranslator } from "@/lib/provider-endpoint-sanitize";
 import { ProviderOptionsSection } from "./ProviderOptionsSection";
 import { cn } from "@/lib/utils";
@@ -59,22 +64,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-// 5-bucket categorization for the user-task-oriented Add Service Modal +
-// connected services section. Splits the old "Code Plan" catch-all into
-// "official direct API" (Anthropic / Bedrock / Vertex / DeepSeek) vs
-// "Claude Code 兼容套餐" (brand-specific anthropic-compat presets). The
-// remaining anthropic-thirdparty wildcard + relay/local presets fall to
-// "third-party / relay". Image providers stay in their own bucket.
-const OFFICIAL_DIRECT_API_KEYS = new Set([
-  'anthropic-official', 'deepseek', 'xai', 'bedrock', 'vertex', 'google-ai-studio',
-]);
-const CODING_PLAN_KEYS = new Set([
-  'glm-cn', 'glm-global', 'kimi', 'moonshot',
-  'minimax-cn', 'minimax-global', 'volcengine',
-  'xiaomi-mimo', 'xiaomi-mimo-token-plan',
-  'bailian', 'qwen-token-plan-personal-cn', 'bailian-token-plan-cn',
-  'cline-pass', 'opencode-go-openai', 'opencode-go-anthropic',
-]);
+function formatCliVersion(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const semver = raw.match(/v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)/);
+  if (semver) return `v${semver[1]}`;
+  const trimmed = raw.trim();
+  return trimmed ? (trimmed.startsWith('v') ? trimmed : `v${trimmed}`) : null;
+}
 
 /**
  * Step 4 文案收口: AccessType → i18n key. Kept in this file (not in
@@ -176,10 +172,12 @@ export function ProviderManager() {
   } | null>(null);
   const xaiPollTimerRef = useRef<number | null>(null);
 
-  // Codex Account state — Phase 5 Phase 6 IA correction (2026-05-14).
-  // Mirrors the openai-oauth pattern: virtual provider surfaces here
-  // as a ProviderCard alongside other OAuth-connected sources. The
-  // login dialog is rendered inline (no window.open per
+  // Harness CLI status — read once on page load / provider-changed (no polling).
+  const [claudeCliStatus, setClaudeCliStatus] = useState<{ connected: boolean; version: string | null } | null>(null);
+  const [codexCliStatus, setCodexCliStatus] = useState<{ kind: string; version?: string | null } | null>(null);
+
+  // Codex Account state — surfaced in the top-level Harness Accounts section.
+  // Login dialog is rendered inline (no window.open per
   // feedback_no_silent_auto_irreversible).
   const [codexAccount, setCodexAccount] = useState<CodexAccountState | null>(null);
   const [codexRateLimits, setCodexRateLimits] = useState<CodexRateLimitSnapshot | null>(null);
@@ -386,16 +384,35 @@ export function ProviderManager() {
   }, []);
   useEffect(() => { void fetchXaiOAuthStatus(); }, [fetchXaiOAuthStatus]);
 
-  // Fetch Codex Account state + rate limits. Re-runs on provider-changed
-  // events so login / logout updates the card without a page refresh.
-  const fetchCodexAccount = useCallback(async () => {
+  // Fetch Harness CLI statuses + Codex Account state + rate limits.
+  // Re-runs on provider-changed events so login / logout updates the cards
+  // without a page refresh. Never polls in the background.
+  const fetchHarnessStatus = useCallback(async () => {
     try {
-      const [accRes, rlRes] = await Promise.all([
+      const [claudeRes, codexStatusRes, accRes, rlRes] = await Promise.all([
+        fetch('/api/claude-status', { cache: 'no-store' }),
+        fetch('/api/codex/status', { cache: 'no-store' }),
         fetch('/api/codex/account', { cache: 'no-store' }),
         fetch('/api/codex/rate-limits', { cache: 'no-store' }),
       ]);
+      const claudeJson = claudeRes.ok ? await claudeRes.json() : null;
+      const codexStatusJson = codexStatusRes.ok ? await codexStatusRes.json() : null;
       const accJson = accRes.ok ? await accRes.json() : null;
       const rlJson = rlRes.ok ? await rlRes.json() : null;
+      if (claudeJson) {
+        setClaudeCliStatus({
+          connected: !!claudeJson.connected,
+          version: typeof claudeJson.version === 'string' ? claudeJson.version : null,
+        });
+      }
+      if (codexStatusJson?.availability) {
+        setCodexCliStatus({
+          kind: String(codexStatusJson.availability.kind || 'unknown'),
+          version: typeof codexStatusJson.availability.version === 'string'
+            ? codexStatusJson.availability.version
+            : null,
+        });
+      }
       if (accJson?.state) setCodexAccount(accJson.state as CodexAccountState);
       if (rlJson?.snapshot) {
         setCodexRateLimits(rlJson.snapshot as CodexRateLimitSnapshot);
@@ -406,6 +423,8 @@ export function ProviderManager() {
       }
     } catch { /* best effort — keep stale state */ }
   }, []);
+
+  const fetchCodexAccount = fetchHarnessStatus;
 
   const handleRefreshCodexQuota = useCallback(async () => {
     setRefreshingCodexQuota(true);
@@ -424,11 +443,11 @@ export function ProviderManager() {
     }
   }, []);
   useEffect(() => {
-    fetchCodexAccount();
-    const handler = () => fetchCodexAccount();
+    void fetchHarnessStatus();
+    const handler = () => { void fetchHarnessStatus(); };
     window.addEventListener('provider-changed', handler);
     return () => window.removeEventListener('provider-changed', handler);
-  }, [fetchCodexAccount]);
+  }, [fetchHarnessStatus]);
 
   // Fetch all provider models for the global default model selector
   const fetchModels = useCallback(() => {
@@ -882,49 +901,31 @@ export function ProviderManager() {
         </div>
       )}
 
-      {/* ─── Section 1: Connected Services — categorized cards ───
-           5 user-task buckets (was 4: split "official direct API" out
-           of the old "Code Plan" catch-all so Anthropic / Bedrock /
-           Vertex / DeepSeek don't sit next to GLM / Kimi / Volcengine
-           Code Plans). Add Service Modal mirrors the same 5 buckets. */}
+      {/* ─── Two-tier Providers layout ───
+           Tier 1: Harness Accounts (Claude Code, Codex) — official CLIs & login state.
+           Tier 2: API Providers — 5 sub-groups (OAuth, Official API, Code Plan,
+           Third-party / Relay, Image providers). */}
       {!loading && (() => {
-        const llmDbProviders = sorted.filter(
-          p => p.provider_type !== 'gemini-image' && p.provider_type !== 'openai-image',
-        );
-        const imageDbProviders = sorted.filter(
-          p => p.provider_type === 'gemini-image' || p.provider_type === 'openai-image',
-        );
-        // Categorize an LLM provider into one of three task buckets by
-        // matching its preset key. Unknown / wildcard presets fall to
-        // 'thirdparty' (the user-configured custom anthropic-compat
-        // gateway case).
-        const categorizeProvider = (p: ApiProvider): 'official' | 'codeplan' | 'thirdparty' => {
-          const identity = resolveProviderPresetIdentity(p);
-          if (
-            identity.status === 'ambiguous'
-            && identity.candidateKeys.every(key => CODING_PLAN_KEYS.has(key))
-          ) return 'codeplan';
-          const matched = findMatchingPreset(p);
-          if (!matched) return 'thirdparty';
-          if (OFFICIAL_DIRECT_API_KEYS.has(matched.key)) return 'official';
-          if (CODING_PLAN_KEYS.has(matched.key)) return 'codeplan';
-          return 'thirdparty';
-        };
-        const officialDbProviders = llmDbProviders.filter(p => categorizeProvider(p) === 'official');
-        const codePlanDbProviders = llmDbProviders.filter(p => categorizeProvider(p) === 'codeplan');
-        const thirdpartyDbProviders = llmDbProviders.filter(p => categorizeProvider(p) === 'thirdparty');
+        const officialDbProviders = sorted.filter(p => categorizeConnectedApiProvider(p) === 'official');
+        const codePlanDbProviders = sorted.filter(p => categorizeConnectedApiProvider(p) === 'codeplan');
+        const thirdpartyDbProviders = sorted.filter(p => categorizeConnectedApiProvider(p) === 'thirdparty');
+        const imageDbProviders = sorted.filter(p => categorizeConnectedApiProvider(p) === 'image');
         // Only API_KEY / AUTH_TOKEN count as a credential — ANTHROPIC_BASE_URL
         // alone shouldn't mark Claude Code as Ready (matches SetupCenter's
         // ProviderCard credentialKeys check).
         const hasEnvClaude = !!envDetected && (
           'ANTHROPIC_API_KEY' in envDetected || 'ANTHROPIC_AUTH_TOKEN' in envDetected
         );
-        const hasOfficial = hasEnvClaude || officialDbProviders.length > 0;
+        const claudeVersion = formatCliVersion(claudeCliStatus?.version);
+        const codexVersion = formatCliVersion(codexCliStatus?.version);
+        const codexNotInstalled = codexCliStatus?.kind === 'not_installed';
+        const hasOAuth = !!openaiAuth?.authenticated || !!xaiAuth?.authenticated;
+        const hasOfficial = officialDbProviders.length > 0;
         const hasCodePlan = codePlanDbProviders.length > 0;
         const hasThirdparty = thirdpartyDbProviders.length > 0;
         const hasXaiMedia = !!xaiAuth?.authenticated || activeImageProviderId === 'xai-oauth';
         const hasImage = imageDbProviders.length > 0 || hasXaiMedia;
-        const isCompletelyEmpty = sorted.length === 0 && !hasEnvClaude && !openaiAuth?.authenticated && !xaiAuth?.authenticated;
+        const isApiSectionEmpty = sorted.length === 0 && !hasOAuth;
 
         // Total = enabled + hidden in provider_models (or catalog size when
         // the table is empty). Mirrors the "synced" semantics rather than the
@@ -1174,251 +1175,324 @@ export function ProviderManager() {
           );
         };
 
-        return (
-          <div className="space-y-5">
-            {/* Header: title + Add Service */}
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-medium">{t('provider.connectedServices')}</h3>
-                <p className="text-sm text-muted-foreground mt-1.5">
-                  {t('provider.addServiceDesc')}
-                </p>
-              </div>
-              <Button
-                variant="default"
-                size="sm"
-                className="gap-1.5 shrink-0"
-                onClick={() => { setPresetEditProvider(null); setAddServiceOpen(true); }}
-              >
-                <CodePilotIcon name="plus" size="sm" strokeWidth={2} aria-hidden />
-                {t('provider.addService')}
-              </Button>
-            </div>
+        const claudeHarnessInfo: ProviderCardInfoRow[] = [];
+        if (claudeVersion) {
+          claudeHarnessInfo.push({ label: t('provider.harness.cliVersion'), value: claudeVersion });
+        }
+        if (hasEnvClaude) {
+          claudeHarnessInfo.push({ label: t('provider.mgr.source'), value: t('provider.mgr.environment') });
+        } else if (claudeCliStatus?.connected) {
+          claudeHarnessInfo.push({
+            label: t('provider.harness.authStatus'),
+            value: t('provider.harness.loginManagedByCli'),
+          });
+        }
 
-            {/* Orphaned-active-image safety net */}
-            {activeImageProviderStale && activeImageProviderId && !providers.some(
-              p => p.id === activeImageProviderId
-                && (p.provider_type === 'gemini-image' || p.provider_type === 'openai-image'),
-            ) && activeImageProviderId !== 'xai-oauth' && (
-              <div className="rounded-md bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex items-start gap-2">
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs text-amber-700 dark:text-amber-400">
-                    {t('provider.mgr.staleImageBanner')}
+        const claudeHarnessStatus: ProviderCardStatus =
+          hasEnvClaude || claudeCliStatus?.connected ? 'available' : 'needs-config';
+        const claudeHarnessStatusLabel = hasEnvClaude
+          ? [t('provider.mgr.ready'), claudeVersion].filter(Boolean).join(' · ')
+          : claudeCliStatus?.connected
+            ? [t('provider.harness.cliReady'), claudeVersion].filter(Boolean).join(' · ')
+            : t('provider.harness.notInstalled');
+
+        const codexLoggedOutInfo: ProviderCardInfoRow[] = [];
+        if (codexVersion) {
+          codexLoggedOutInfo.push({ label: t('provider.harness.cliVersion'), value: codexVersion });
+        } else if (codexNotInstalled) {
+          codexLoggedOutInfo.push({
+            label: t('provider.harness.authStatus'),
+            value: t('provider.harness.codexUnavailable'),
+          });
+        }
+
+        return (
+          <div className="space-y-10">
+            {/* ── Tier 1: Harness Accounts (Claude Code, Codex) ── */}
+            <section className="space-y-4" data-testid="harness-accounts-section">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-medium">{t('provider.harnessAccounts')}</h3>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {t('provider.harnessAccountsDesc')}
                   </p>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 text-[11px] text-amber-700 dark:text-amber-400 shrink-0"
-                  onClick={() => setActiveImageProvider('')}
-                >
-                  {t('provider.mgr.clear')}
-                </Button>
               </div>
-            )}
 
-            {isCompletelyEmpty ? (
-              /* Empty state — no env, no oauth, no db providers */
-              <div className="rounded-lg bg-card border border-border/50 p-10 flex flex-col items-center text-center gap-3">
-                <div className="text-sm font-medium">{t('provider.emptyTitle')}</div>
-                <div className="text-xs text-muted-foreground max-w-md">
-                  {t('provider.emptyDesc')}
+              <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                {/* Claude Code Harness card — login state, CLI version, Manage link. No API Key input, no quota block. */}
+                <ProviderCard
+                  isZh={isZh}
+                  data={{
+                    icon: getProviderIcon('Claude', 'https://api.anthropic.com'),
+                    name: 'Claude Code',
+                    status: claudeHarnessStatus,
+                    statusLabel: claudeHarnessStatusLabel,
+                    compat: 'claude_code_ready',
+                    info: claudeHarnessInfo.length > 0 ? claudeHarnessInfo : undefined,
+                  }}
+                  primaryAction={
+                    <Button asChild variant="ghost" size="sm" className="h-8 px-3 text-xs">
+                      <a href="/settings/runtime">{t('provider.harness.manage')}</a>
+                    </Button>
+                  }
+                />
+
+                {/* Codex Harness card — login state, plan, CLI version, quota (when logged in), Manage/Sign in/Logout. */}
+                {codexAccount?.kind === 'logged_in' ? (
+                  <ProviderCard
+                    isZh={isZh}
+                    data={{
+                      icon: getProviderIcon('OpenAI', ''),
+                      name: 'Codex',
+                      status: 'available',
+                      statusLabel: [
+                        t('provider.mgr.signedIn'),
+                        codexAccount.account.planType,
+                        codexVersion,
+                      ].filter(Boolean).join(' · '),
+                      compat: 'codex_account',
+                      info: [
+                        ...(codexAccount.account.email
+                          ? [{ label: t('provider.mgr.account'), value: codexAccount.account.email }]
+                          : []),
+                        ...(codexAccount.account.planType
+                          ? [{ label: t('provider.mgr.codexPlan'), value: codexAccount.account.planType }]
+                          : []),
+                        {
+                          label: t('provider.mgr.loginMethod'),
+                          value: codexAccount.account.type,
+                        },
+                        ...(codexVersion
+                          ? [{ label: t('provider.harness.cliVersion'), value: codexVersion }]
+                          : []),
+                      ],
+                    }}
+                    primaryAction={
+                      <Button asChild variant="ghost" size="sm" className="h-8 px-3 text-xs">
+                        <a href="/settings/runtime">{t('provider.harness.manage')}</a>
+                      </Button>
+                    }
+                    onDelete={handleCodexLogout}
+                  >
+                    {codexRateLimits && (
+                      <CodexQuotaWidget
+                        snapshot={codexRateLimits}
+                        isZh={isZh}
+                        fetchedAt={codexRateLimitsFetchedAt}
+                        onRefresh={handleRefreshCodexQuota}
+                        refreshing={refreshingCodexQuota}
+                      />
+                    )}
+                  </ProviderCard>
+                ) : (
+                  <ProviderCard
+                    isZh={isZh}
+                    data={{
+                      icon: getProviderIcon('OpenAI', ''),
+                      name: 'Codex',
+                      status: 'needs-config',
+                      statusLabel: codexNotInstalled
+                        ? t('provider.harness.notInstalled')
+                        : [t('provider.harness.loggedOut'), codexVersion].filter(Boolean).join(' · '),
+                      compat: 'codex_account',
+                      info: codexLoggedOutInfo.length > 0 ? codexLoggedOutInfo : undefined,
+                    }}
+                    primaryAction={
+                      <div className="flex items-center gap-1">
+                        {!codexNotInstalled && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 px-2.5 text-xs"
+                            disabled={codexLoggingIn}
+                            onClick={() => { void handleCodexLogin(); }}
+                          >
+                            {codexLoggingIn ? t('provider.mgr.connecting') : t('provider.harness.signIn')}
+                          </Button>
+                        )}
+                        <Button asChild variant="ghost" size="sm" className="h-8 px-2.5 text-xs">
+                          <a href="/settings/runtime">{t('provider.harness.manage')}</a>
+                        </Button>
+                      </div>
+                    }
+                  />
+                )}
+
+                {codexError && (
+                  <p className="text-[11px] text-destructive col-span-full" role="alert">{codexError}</p>
+                )}
+              </div>
+            </section>
+
+            {/* ── Tier 2: API Providers (5 sub-groups) ── */}
+            <section className="space-y-5" data-testid="api-providers-section">
+              {/* Header: title + Add Service */}
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-medium">{t('provider.apiProviders')}</h3>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {t('provider.apiProvidersDesc')}
+                  </p>
                 </div>
                 <Button
                   variant="default"
                   size="sm"
-                  className="gap-1.5 mt-1"
+                  className="gap-1.5 shrink-0"
                   onClick={() => { setPresetEditProvider(null); setAddServiceOpen(true); }}
                 >
                   <CodePilotIcon name="plus" size="sm" strokeWidth={2} aria-hidden />
                   {t('provider.addService')}
                 </Button>
               </div>
-            ) : (
-              <>
-                {/* OAuth section — only rendered when at least one OAuth is
-                    actually connected. The unsigned entry lives in the Add
-                    Service full-screen flow, so the default page stays
-                    "已连接服务" only and the empty-state can still trigger. */}
-                {(openaiAuth?.authenticated || xaiAuth?.authenticated || codexAccount?.kind === 'logged_in') && (
-                  <section className="space-y-3">
-                    <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                      {t('provider.categoryOAuth')}
-                    </h4>
-                    <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
-                      {openaiAuth?.authenticated && (
-                        <ProviderCard
-                          isZh={isZh}
-                          data={{
-                            icon: getProviderIcon('OpenAI', ''),
-                            name: 'OpenAI',
-                            status: 'available',
-                            statusLabel: openaiAuth.plan || t('provider.mgr.signedIn'),
-                            compat: 'codepilot_only',
-                            info: [
-                              ...(openaiAuth.plan ? [{ label: t('provider.mgr.subscription'), value: openaiAuth.plan }] : []),
-                              ...(openaiAuth.email ? [{ label: t('provider.mgr.account'), value: openaiAuth.email }] : []),
-                            ],
-                          }}
-                          onDelete={handleOpenAILogout}
-                        />
-                      )}
-                      {xaiAuth?.authenticated && (
-                        <ProviderCard
-                          isZh={isZh}
-                          data={{
-                            icon: getProviderIcon('xAI Grok', 'https://api.x.ai/v1'),
-                            name: 'Grok Build OAuth',
-                            status: 'available',
-                            statusLabel: t('provider.mgr.signedIn'),
-                            compat: 'codepilot_only',
-                            info: [
-                              { label: t('provider.mgr.billingSource'), value: 'Grok Build subscription' },
-                              ...(xaiAuth.email ? [{ label: t('provider.mgr.account'), value: xaiAuth.email }] : []),
-                            ],
-                          }}
-                          primaryAction={
-                            <Button asChild variant="ghost" size="sm" className="h-8 px-3 text-xs">
-                              <a href={xaiAuth.accountUrl} target="_blank" rel="noreferrer">
-                                {t('provider.mgr.manageAccount')}
-                              </a>
-                            </Button>
-                          }
-                          onDelete={handleXaiLogout}
-                        />
-                      )}
-                      {codexAccount?.kind === 'logged_in' && (
-                        <ProviderCard
-                          isZh={isZh}
-                          data={{
-                            icon: getProviderIcon('OpenAI', ''),
-                            name: t('provider.mgr.codexAccountName'),
-                            status: 'available',
-                            // Phase 6 IA correction (2026-05-14): show
-                            // planType-only as the headline. Earlier
-                            // builds put `type: chatgpt` here, which
-                            // users read as "plan = chatgpt" — confusing
-                            // because type is the *login method*, not
-                            // the subscription tier.
-                            statusLabel: codexAccount.account.planType
-                              || t('provider.mgr.signedIn'),
-                            compat: 'codex_account',
-                            info: [
-                              ...(codexAccount.account.email
-                                ? [{ label: t('provider.mgr.account'), value: codexAccount.account.email }]
-                                : []),
-                              ...(codexAccount.account.planType
-                                ? [{ label: t('provider.mgr.codexPlan'), value: codexAccount.account.planType }]
-                                : []),
-                              {
-                                // Renamed from "类型" / "Type" — the
-                                // chatgpt/apiKey/amazonBedrock value is
-                                // how you *signed in*, not your plan.
-                                label: t('provider.mgr.loginMethod'),
-                                value: codexAccount.account.type,
-                              },
-                            ],
-                          }}
-                          onDelete={handleCodexLogout}
-                        >
-                          {codexRateLimits && (
-                            <CodexQuotaWidget
-                              snapshot={codexRateLimits}
-                              isZh={isZh}
-                              fetchedAt={codexRateLimitsFetchedAt}
-                              onRefresh={handleRefreshCodexQuota}
-                              refreshing={refreshingCodexQuota}
-                            />
-                          )}
-                        </ProviderCard>
-                      )}
-                      {openaiError && (
-                        <p className="text-[11px] text-destructive col-span-full">{openaiError}</p>
-                      )}
-                      {codexError && (
-                        <p className="text-[11px] text-destructive col-span-full">{codexError}</p>
-                      )}
-                    </div>
-                  </section>
-                )}
 
-                {/* Official direct API — Anthropic / Bedrock / Vertex /
-                    DeepSeek + env-detected Claude Code. These are the
-                    "fill in your API Key from the vendor's console"
-                    bucket; no relay, no Code Plan subscription. */}
-                {hasOfficial && (
-                  <section className="space-y-3">
-                    <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                      {t('provider.mgr.officialApiDirect')}
-                    </h4>
-                    <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
-                      {hasEnvClaude && (
-                        <ProviderCard
-                          isZh={isZh}
-                          data={{
-                            icon: getProviderIcon('Claude', 'https://api.anthropic.com'),
-                            name: 'Claude Code',
-                            status: 'available',
-                            statusLabel: t('provider.mgr.ready'),
-                            compat: 'claude_code_ready',
-                            info: [
-                              { label: t('provider.mgr.source'), value: t('provider.mgr.environment') },
-                            ],
-                          }}
-                          primaryAction={
-                            <Button asChild variant="ghost" size="sm" className="h-8 px-3 text-xs">
-                              <a href="/settings/runtime">{t('provider.goToClaudeCodeSettings')}</a>
-                            </Button>
-                          }
-                        />
-                      )}
-                      {officialDbProviders.map(renderLlmDbProviderCard)}
-                    </div>
-                  </section>
-                )}
+              {/* Orphaned-active-image safety net */}
+              {activeImageProviderStale && activeImageProviderId && !providers.some(
+                p => p.id === activeImageProviderId
+                  && (p.provider_type === 'gemini-image' || p.provider_type === 'openai-image'),
+              ) && activeImageProviderId !== 'xai-oauth' && (
+                <div className="rounded-md bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex items-start gap-2">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs text-amber-700 dark:text-amber-400">
+                      {t('provider.mgr.staleImageBanner')}
+                    </p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 text-[11px] text-amber-700 dark:text-amber-400 shrink-0"
+                    onClick={() => setActiveImageProvider('')}
+                  >
+                    {t('provider.mgr.clear')}
+                  </Button>
+                </div>
+              )}
 
-                {/* Claude Code 兼容套餐 — verified brand presets (GLM /
-                    Kimi / Volcengine / MiniMax / Bailian / Xiaomi MiMo /
-                    Moonshot). Subscription / coding-plan style billing. */}
-                {hasCodePlan && (
-                  <section className="space-y-3">
-                    <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                      {t('provider.mgr.codePlans')}
-                    </h4>
-                    <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
-                      {codePlanDbProviders.map(renderLlmDbProviderCard)}
-                    </div>
-                  </section>
-                )}
+              {isApiSectionEmpty ? (
+                /* Empty state — no OAuth logins and no DB API providers */
+                <div className="rounded-lg bg-card border border-border/50 p-10 flex flex-col items-center text-center gap-3">
+                  <div className="text-sm font-medium">{t('provider.emptyTitle')}</div>
+                  <div className="text-xs text-muted-foreground max-w-md">
+                    {t('provider.emptyDesc')}
+                  </div>
+                  <Button
+                    variant="default"
+                    size="sm"
+                    className="gap-1.5 mt-1"
+                    onClick={() => { setPresetEditProvider(null); setAddServiceOpen(true); }}
+                  >
+                    <CodePilotIcon name="plus" size="sm" strokeWidth={2} aria-hidden />
+                    {t('provider.addService')}
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  {/* Sub-group 1: OAuth (ChatGPT / OpenAI OAuth, Grok Build OAuth — no extra tags) */}
+                  {hasOAuth && (
+                    <section className="space-y-3">
+                      <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+                        {t('provider.categoryOAuth')}
+                      </h4>
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                        {openaiAuth?.authenticated && (
+                          <ProviderCard
+                            isZh={isZh}
+                            data={{
+                              icon: getProviderIcon('OpenAI', ''),
+                              name: 'OpenAI',
+                              status: 'available',
+                              statusLabel: openaiAuth.plan || t('provider.mgr.signedIn'),
+                              compat: 'codepilot_only',
+                              info: [
+                                ...(openaiAuth.plan ? [{ label: t('provider.mgr.subscription'), value: openaiAuth.plan }] : []),
+                                ...(openaiAuth.email ? [{ label: t('provider.mgr.account'), value: openaiAuth.email }] : []),
+                              ],
+                            }}
+                            onDelete={handleOpenAILogout}
+                          />
+                        )}
+                        {xaiAuth?.authenticated && (
+                          <ProviderCard
+                            isZh={isZh}
+                            data={{
+                              icon: getProviderIcon('xAI Grok', 'https://api.x.ai/v1'),
+                              name: 'Grok Build OAuth',
+                              status: 'available',
+                              statusLabel: t('provider.mgr.signedIn'),
+                              compat: 'codepilot_only',
+                              info: [
+                                { label: t('provider.mgr.billingSource'), value: 'Grok Build subscription' },
+                                ...(xaiAuth.email ? [{ label: t('provider.mgr.account'), value: xaiAuth.email }] : []),
+                              ],
+                            }}
+                            primaryAction={
+                              <Button asChild variant="ghost" size="sm" className="h-8 px-3 text-xs">
+                                <a href={xaiAuth.accountUrl} target="_blank" rel="noreferrer">
+                                  {t('provider.mgr.manageAccount')}
+                                </a>
+                              </Button>
+                            }
+                            onDelete={handleXaiLogout}
+                          />
+                        )}
+                        {openaiError && (
+                          <p className="text-[11px] text-destructive col-span-full">{openaiError}</p>
+                        )}
+                      </div>
+                    </section>
+                  )}
 
-                {/* Third-party / relay — generic anthropic-thirdparty
-                    template + OpenRouter / Ollama / LiteLLM relays + any
-                    custom URL that didn't match a brand preset. */}
-                {hasThirdparty && (
-                  <section className="space-y-3">
-                    <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                      {t('provider.mgr.thirdPartyRelay')}
-                    </h4>
-                    <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
-                      {thirdpartyDbProviders.map(renderLlmDbProviderCard)}
-                    </div>
-                  </section>
-                )}
+                  {/* Sub-group 2: Official direct API */}
+                  {hasOfficial && (
+                    <section className="space-y-3">
+                      <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+                        {t('provider.mgr.officialApiDirect')}
+                      </h4>
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                        {officialDbProviders.map(renderLlmDbProviderCard)}
+                      </div>
+                    </section>
+                  )}
 
-                {/* Image services — one card per provider (consistent with LLM section) */}
-                {hasImage && (
-                  <section className="space-y-3">
-                    <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                      {t('provider.mediaProviders')}
-                    </h4>
-                    <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
-                      {hasXaiMedia && renderXaiOAuthMediaCard()}
-                      {imageDbProviders.map(renderImageProviderCard)}
-                    </div>
-                  </section>
-                )}
-              </>
-            )}
+                  {/* Sub-group 3: Code Plan */}
+                  {hasCodePlan && (
+                    <section className="space-y-3">
+                      <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+                        {t('provider.mgr.codePlans')}
+                      </h4>
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                        {codePlanDbProviders.map(renderLlmDbProviderCard)}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Sub-group 4: Third-party / relay */}
+                  {hasThirdparty && (
+                    <section className="space-y-3">
+                      <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+                        {t('provider.mgr.thirdPartyRelay')}
+                      </h4>
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                        {thirdpartyDbProviders.map(renderLlmDbProviderCard)}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Sub-group 5: Image services */}
+                  {hasImage && (
+                    <section className="space-y-3">
+                      <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+                        {t('provider.mediaProviders')}
+                      </h4>
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                        {hasXaiMedia && renderXaiOAuthMediaCard()}
+                        {imageDbProviders.map(renderImageProviderCard)}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
+            </section>
           </div>
         );
       })()}
