@@ -1,7 +1,7 @@
 # Harness 边界收口：助理运行时、额度、服务商边界、扩展管理
 
 > 创建时间：2026-12-01
-> 状态：🚧 实施中（阶段 0、1 已完成，进入阶段 2）
+> 状态：🚧 实施中（阶段 0、1、2 已完成，等待阶段 3 用量统计问题举例后继续）
 > 执行者：Gemini；每个阶段完成后回写本文件的状态表和"验证记录"
 > 后续：本计划全部完成后再立项接入 Antigravity Runtime，本计划不接任何新 Runtime
 
@@ -41,7 +41,7 @@ Google 在 Antigravity 附加条款第 6 条里把"第三方 UI 包装官方 har
 |------|------|------|
 | 0 | 基线核实 | ✅ 已完成 |
 | 1 | 助理固定自研运行时 + 心跳状态说清原因 | ✅ 已完成 |
-| 2 | 额度监控规则 | 🚧 进行中 |
+| 2 | 额度监控规则 | ✅ 已完成 |
 | 3 | 服务商边界与用量统计 | ⬜ 未开始 |
 | 4 | 扩展管理与影响可见性 | ⬜ 未开始 |
 
@@ -346,3 +346,16 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
   - 实机页面与「更换」弹窗：`screenshots/phase1-assistant-live.png`、`screenshots/phase1-assistant-model-picker.png`（确认「助理运行环境」与「心跳检测」卡片结构、不含 Claude Code / Codex）。
   - 五种心跳状态：`screenshots/phase1-heartbeat-1-scheduled.png`（正常排程）、`screenshots/phase1-heartbeat-2-empty.png`（清单为空）、`screenshots/phase1-heartbeat-3-no-provider.png`（无可用服务商 + 去配置 + 禁用立即检查）、`screenshots/phase1-heartbeat-4-interactive-only.png`（仅限交互使用 + 选择其他模型 + 禁用立即检查）、`screenshots/phase1-heartbeat-5-error.png`（上次检查错误）。
   - 说明：真实上游模型发送与 Electron 打包态未在本阶段跑，留作最终发版前 smoke。
+
+### 阶段 2：额度监控规则（2026-12-01）
+
+- **全仓核实结论**：
+  - 搜索 `src/app/`、`src/lib/`、`src/components/` 中全部 `.claude` / `.codex` / `credentials.json` / `auth.json` 引用，确认**无任何代码路径**读取 CLI 凭据或本地状态文件用于推算/查询额度；唯一生产访问 `auth.json` / `.credentials.json` 的模块是 `src/lib/codex/home-isolation.ts`（Codex 隔离 home 镜像，供官方 `app-server` 使用）。
+  - Codex 额度仅经 `readCodexRateLimits()` 调官方 `account/rateLimits/read`，只在服务商页挂载、`provider-changed` 事件或手动点击「刷新」时读取，**无任何定时器或后台轮询**。
+  - Claude Code 账号卡无额度区块；`RateLimitBanner` 仅消费 SDK 流内推送的 `rate_limit_event`。
+- **代码与文档改完**：
+  - `docs/guardrails/Runtime.md` 新增「额度与限流展示」三条契约；`docs/insights/new-runtime-playbook.md` 新增“新 Runtime 额度展示默认不做”硬约束。
+  - `src/components/chat/RateLimitBanner.tsx`、`src/i18n/en.ts`、`src/i18n/zh.ts`：移除倒计时写死中文（“天/小时/分钟”），全部改走 i18n；导出 `formatResetCountdown` 供单测覆盖。
+  - `src/components/settings/CodexQuotaWidget.tsx`、`src/components/settings/ProviderManager.tsx`：标题下新增来源与读取时间说明（“来自 Codex，刚刚读取”/“来自 Codex，读取于 HH:MM”）及手动「刷新」按钮；无数据时仍不渲染占位条或 0%。
+- **测试通过**：
+  - 新增 `src/__tests__/unit/quota-monitoring-boundary.test.ts`（英文倒计时无中文字符、Codex 额度无轮询定时器、额度模块不读 CLI 凭据文件），与 `codex-phase-6-wiring.test.ts` 合计 70 项通过；`eslint` 零错误。

@@ -34,6 +34,7 @@ Playbook 是这个结构的最终一公里。
 - Step 5 "Contract Tests Gate" 是为了**让"接入新 Runtime"和"开始 live smoke"之间有个测试关卡**。这个关卡不需要任何真实凭据，没有借口跳过。
 - Step 1 "Schema Snapshot" 是为了让 fixture 比代码先在 repo 里存在。snapshot 文件存在，下次接入就有事实底座；不存在，下次又开始猜。
 - Step 6 固定 9 项 smoke matrix 是为了**消除"smoke 项目自由发挥"**——Codex 救火期间每次的 smoke 集合都不一样，所以每次都漏验某个能力。
+- **额度展示默认不做**：新 Runtime 接入时默认不展示额度区块，除非该 harness 通过官方对话流事件或官方账号接口直接给出数据（详见 `docs/guardrails/Runtime.md`「额度与限流展示」）；禁止读取 CLI 凭据文件、借 CLI token 请求 HTTP 接口或做后台定时轮询。
 
 这些约束加起来回答一个问题：**下一次接入还会持续三天吗？** 答案应该是不会，因为 fixture / contract / facade / smoke 都已经卡好顺序，不再依赖谁的"经验直觉"。
 

@@ -183,6 +183,8 @@ export function ProviderManager() {
   // feedback_no_silent_auto_irreversible).
   const [codexAccount, setCodexAccount] = useState<CodexAccountState | null>(null);
   const [codexRateLimits, setCodexRateLimits] = useState<CodexRateLimitSnapshot | null>(null);
+  const [codexRateLimitsFetchedAt, setCodexRateLimitsFetchedAt] = useState<number | null>(null);
+  const [refreshingCodexQuota, setRefreshingCodexQuota] = useState(false);
   const [codexLoginStart, setCodexLoginStart] = useState<CodexLoginStart | null>(null);
   const [codexLoggingIn, setCodexLoggingIn] = useState(false);
   const [codexError, setCodexError] = useState<string | null>(null);
@@ -395,9 +397,31 @@ export function ProviderManager() {
       const accJson = accRes.ok ? await accRes.json() : null;
       const rlJson = rlRes.ok ? await rlRes.json() : null;
       if (accJson?.state) setCodexAccount(accJson.state as CodexAccountState);
-      if (rlJson?.snapshot) setCodexRateLimits(rlJson.snapshot as CodexRateLimitSnapshot);
-      else if (rlJson && rlJson.snapshot === null) setCodexRateLimits(null);
+      if (rlJson?.snapshot) {
+        setCodexRateLimits(rlJson.snapshot as CodexRateLimitSnapshot);
+        setCodexRateLimitsFetchedAt(Date.now());
+      } else if (rlJson && rlJson.snapshot === null) {
+        setCodexRateLimits(null);
+        setCodexRateLimitsFetchedAt(null);
+      }
     } catch { /* best effort — keep stale state */ }
+  }, []);
+
+  const handleRefreshCodexQuota = useCallback(async () => {
+    setRefreshingCodexQuota(true);
+    try {
+      const rlRes = await fetch('/api/codex/rate-limits', { cache: 'no-store' });
+      const rlJson = rlRes.ok ? await rlRes.json() : null;
+      if (rlJson?.snapshot) {
+        setCodexRateLimits(rlJson.snapshot as CodexRateLimitSnapshot);
+        setCodexRateLimitsFetchedAt(Date.now());
+      } else if (rlJson && rlJson.snapshot === null) {
+        setCodexRateLimits(null);
+        setCodexRateLimitsFetchedAt(null);
+      }
+    } catch { /* best effort — keep stale state */ } finally {
+      setRefreshingCodexQuota(false);
+    }
   }, []);
   useEffect(() => {
     fetchCodexAccount();
@@ -1298,7 +1322,13 @@ export function ProviderManager() {
                           onDelete={handleCodexLogout}
                         >
                           {codexRateLimits && (
-                            <CodexQuotaWidget snapshot={codexRateLimits} isZh={isZh} />
+                            <CodexQuotaWidget
+                              snapshot={codexRateLimits}
+                              isZh={isZh}
+                              fetchedAt={codexRateLimitsFetchedAt}
+                              onRefresh={handleRefreshCodexQuota}
+                              refreshing={refreshingCodexQuota}
+                            />
                           )}
                         </ProviderCard>
                       )}

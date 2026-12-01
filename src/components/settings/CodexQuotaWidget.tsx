@@ -22,7 +22,8 @@
 
 import type { CodexRateLimitSnapshot, CodexRateLimitWindow } from "@/lib/codex/types";
 import { cn } from "@/lib/utils";
-import { Warning } from "@/components/ui/icon";
+import { ArrowClockwise, Warning } from "@/components/ui/icon";
+import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/hooks/useTranslation";
 import type { TranslationKey } from "@/i18n";
 
@@ -95,12 +96,28 @@ function WindowRow({ label, window, t }: { label: string; window: CodexRateLimit
   );
 }
 
+function formatFetchedSource(fetchedAt: number | null | undefined, t: TranslateFn): string {
+  if (!fetchedAt) return t("provider.codexQuota.sourceJustNow");
+  const ageMs = Date.now() - fetchedAt;
+  if (ageMs < 60_000) return t("provider.codexQuota.sourceJustNow");
+  const time = new Date(fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return t("provider.codexQuota.sourceAt", { time });
+}
+
 interface CodexQuotaWidgetProps {
   snapshot: CodexRateLimitSnapshot;
   isZh?: boolean;
+  fetchedAt?: number | null;
+  onRefresh?: () => void;
+  refreshing?: boolean;
 }
 
-export function CodexQuotaWidget({ snapshot }: CodexQuotaWidgetProps) {
+export function CodexQuotaWidget({
+  snapshot,
+  fetchedAt,
+  onRefresh,
+  refreshing,
+}: CodexQuotaWidgetProps) {
   const { t } = useTranslation();
   const hasPrimary = !!snapshot.primary;
   const hasSecondary = !!snapshot.secondary;
@@ -109,8 +126,31 @@ export function CodexQuotaWidget({ snapshot }: CodexQuotaWidgetProps) {
   if (!hasPrimary && !hasSecondary && !hasCredits && !isRateLimited) return null;
   return (
     <div className="rounded-md bg-muted/30 px-3.5 py-3 flex flex-col gap-3 mt-2">
-      <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">
-        {t("provider.codexQuota.title")}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">
+            {t("provider.codexQuota.title")}
+          </div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">
+            {formatFetchedSource(fetchedAt, t)}
+          </div>
+        </div>
+        {onRefresh && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground gap-1 shrink-0"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRefresh();
+            }}
+            disabled={refreshing}
+          >
+            <ArrowClockwise size={12} className={cn(refreshing && "animate-spin")} />
+            {t("provider.codexQuota.refresh")}
+          </Button>
+        )}
       </div>
       {snapshot.primary && (
         <WindowRow

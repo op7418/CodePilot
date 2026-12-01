@@ -40,10 +40,15 @@ interface Props {
   onDismiss: () => void;
 }
 
-function formatResetCountdown(resetsAt: number | undefined): string {
+type TranslateFn = (key: TranslationKey, params?: Record<string, string | number>) => string;
+
+export function formatResetCountdown(
+  resetsAt: number | undefined,
+  t: TranslateFn,
+  nowMs: number = Date.now(),
+): string {
   if (!resetsAt) return '';
-  const now = Date.now();
-  const deltaMs = resetsAt * 1000 - now;
+  const deltaMs = resetsAt * 1000 - nowMs;
   if (deltaMs <= 0) return '';
   const totalMinutes = Math.floor(deltaMs / 60_000);
   const hours = Math.floor(totalMinutes / 60);
@@ -51,10 +56,10 @@ function formatResetCountdown(resetsAt: number | undefined): string {
   if (hours > 24) {
     const days = Math.floor(hours / 24);
     const h = hours % 24;
-    return `${days}天 ${h}小时`;
+    return t('rateLimit.countdownDaysHours', { days, hours: h });
   }
-  if (hours > 0) return `${hours}小时 ${minutes}分钟`;
-  return `${minutes}分钟`;
+  if (hours > 0) return t('rateLimit.countdownHoursMinutes', { hours, minutes });
+  return t('rateLimit.countdownMinutes', { minutes });
 }
 
 export function RateLimitBanner({ info, onRequestSwitchToSonnet, onDismiss }: Props) {
@@ -69,7 +74,7 @@ export function RateLimitBanner({ info, onRequestSwitchToSonnet, onDismiss }: Pr
     const timer = setInterval(() => setTick((n) => n + 1), 60_000);
     return () => clearInterval(timer);
   }, [info?.resetsAt]);
-  const countdown = formatResetCountdown(info?.resetsAt);
+  const countdown = formatResetCountdown(info?.resetsAt, t);
 
   if (!info || info.status === 'allowed') return null;
 

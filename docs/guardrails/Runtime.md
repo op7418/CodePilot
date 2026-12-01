@@ -305,3 +305,9 @@ Provider 或模型切换后，descriptor 必须从同一 runtime-filtered group 
 
 - `env`（Claude Code 登录态/CLI 环境）只属于 `claude_code` 运行时，`/api/providers/models`、`validateRuntimeRoute` 与 `resolveAutomaticSessionRoute` 均不得将其暴露给 `codepilot_runtime` 或 `codex_runtime`。
 - 助理场景（`user_onboarding`、`user_checkin`、`assistant_heartbeat`）固定解析到 `codepilot_runtime`，只接受自研运行时可执行的 DB 服务商与已认证的 managed virtual Provider（`openai-oauth`、`xai-oauth`），解析失败抛出 `AutomaticSessionRouteError('NO_CODEPILOT_PROVIDER')`，不回退其他运行时。回归：`assistant-runtime-boundary.test.ts`。
+
+## 2026-12-01：额度与限流展示
+
+- 只展示 harness 通过官方接口给出的数据：对话流里的事件（例如 Claude Agent SDK 推送的 `rate_limit_event`），或 harness 自己的账号接口（例如 Codex app-server 的 `account/rateLimits/read`）。
+- 不读取 CLI 的凭据文件（`~/.claude/.credentials.json`、`~/.codex/auth.json` 等），不用 CLI 的 token 请求任何 HTTP 接口，不解析 CLI 的本地状态文件来推算额度。
+- 主动读取只发生在用户打开对应页面或点刷新时，不做后台定时轮询。没有数据时不渲染占位条或 0%。回归：`quota-monitoring-boundary.test.ts`。
