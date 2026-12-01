@@ -112,29 +112,28 @@ describe('Phase 1 — Assistant runtime boundary & heartbeat status reasons', ()
     }
   });
 
-  it('excludes Claude Code env and Codex Account from codepilot_runtime picker, validation, and assistant route', async () => {
+  it('keeps env usable for ordinary codepilot_runtime chats while excluding env and codex_account from assistant routes', async () => {
     process.env.ANTHROPIC_API_KEY = 'sk-ant-env-test-never-sent';
     setDefaultProviderId('env');
     setSetting('default_model', 'sonnet');
     setSetting('agent_runtime', 'claude-code-sdk');
 
-    // validateRuntimeRoute rejects env for codepilot_runtime
+    // Ordinary codepilot_runtime chat using ANTHROPIC_API_KEY (env) stays valid
     const validation = await validateRuntimeRoute({
       runtimeId: 'codepilot_runtime',
       providerId: 'env',
       modelId: 'sonnet',
     });
-    assert.deepEqual(validation, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
+    assert.equal(validation.ok, true);
 
-    // /api/providers/models?runtime=codepilot_runtime omits env
+    // /api/providers/models?runtime=codepilot_runtime keeps env usable while omitting codex_account
     const modelsRes = await listProviderModels(
       new NextRequest('http://localhost:3000/api/providers/models?runtime=codepilot_runtime'),
     );
     const modelsJson = await modelsRes.json() as { groups: Array<{ provider_id: string }> };
-    assert.equal(modelsJson.groups.some(g => g.provider_id === 'env'), false);
     assert.equal(modelsJson.groups.some(g => g.provider_id === 'codex_account'), false);
 
-    // Assistant route cannot resolve to env or codex_account
+    // Assistant routes must still exclude env and codex_account
     assert.throws(
       () => resolveAutomaticSessionRoute('assistant_heartbeat'),
       (err: unknown) => err instanceof AutomaticSessionRouteError && err.code === 'NO_CODEPILOT_PROVIDER',

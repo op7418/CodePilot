@@ -1,30 +1,55 @@
 /**
- * Runtime Injection Matrix & Active Turn Mounts — derived directly from the
- * actual runtime loaders (never a hand-written lookup table).
+ * Runtime Injection Matrix & Recorded Active Turn Mounts.
  *
- * Sources of truth consumed here:
- *   - External MCP: `loadAllMcpServers()` + `loadDisabledMcpServerNames()` (`mcp-loader.ts`)
- *     + Codex user-MCP gate (Phase 0 / `src/lib/codex/runtime.ts`)
- *   - Built-in MCP: `BUILTIN_MCP_CATALOG` + `CODEX_BUILTIN_MCP_SERVERS`
- *   - Skills: `discoverSkills()` (`skill-discovery.ts`) + `getDisabledSkills()` (`extension-state.ts`)
- *     + live Claude Agent SDK POC (`u56` hardcoded "on") + Codex `home-isolation.ts`
- *   - CLI Tools: `getExcludedCliToolsForAgent()` (`extension-state.ts`) shared by
- *     `cli-tools-mcp.ts` (Claude + Codex) and `builtin-tools/cli-tools.ts` (CodePilot)
+ * Every matrix cell is derived directly from the real runtime loaders and
+ * capability contracts — zero parallel hand-written lookup tables:
+ *   - External MCP:
+ *       * CodePilot Native: `loadAllMcpServers()` + `loadProjectMcpServers(cwd)`
+ *       * Claude Code: `loadAllMcpServers()` + `loadProjectMcpServers(cwd)` + `loadDisabledMcpServerNames(cwd)`
+ *       * Codex: `CODEX_INJECTS_USER_CLAUDE_MCP` (shared with `codex/runtime.ts`)
+ *   - Built-in MCP:
+ *       * Claude Code & CodePilot Native: `HARNESS_CAPABILITIES` + `requireRuntimeRegistration(id).exposureKey`
+ *       * Codex: `CODEX_BUILTIN_MCP_SERVERS` (`catalogName` on each server entry) + `HARNESS_CAPABILITIES`
+ *   - Skills:
+ *       * CodePilot Native: `discoverSkills(cwd)` vs `discoverSkills(cwd, { includeDisabled: true })`
+ *       * Claude Code: `getClaudeSdkSkillRoots(cwd)` (matching `settingSources`) + plugin/SDK sources
+ *       * Codex: `getCodexMirroredSkillRoots()` (derived from `home-isolation.ts` `SHARED_DIRECTORIES`)
+ *   - CLI Tools:
+ *       * Runtime availability from `HARNESS_CAPABILITIES` (`cli_tools`) + `CODEX_BUILTIN_MCP_SERVERS`
+ *       * Per-tool exclusion from `getExcludedCliToolsForAgent()` (shared by `cli-tools-mcp.ts` and `builtin-tools/cli-tools.ts`)
+ *
+ * Active Turn Mounts ("本轮挂载"):
+ *   Recorded directly inside each runtime's real turn assembly path
+ *   (`agent-loop.ts`, `claude-client.ts`, `codex/runtime.ts`) and read back by
+ *   `/api/plugins/turn-mounts?sessionId=...`. Returns `null` when no turn has
+ *   executed in the session yet (never re-computed from current config on an
+ *   empty chat, never defaults an unbound session to CodePilot, never uses a
+ *   fixed per-tool token formula when a runtime does not expose schemas).
  */
 
-import type { RuntimeId } from '@/lib/runtime/runtime-id';
-import type { BuiltInMcpEntry } from '@/lib/builtin-mcp-catalog';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { RUNTIME_IDS, type RuntimeId } from '@/lib/runtime/runtime-id';
+import { requireRuntimeRegistration } from '@/lib/runtime/runtime-catalog';
+import { HARNESS_CAPABILITIES, getCapability } from '@/lib/harness/capability-contract';
+import { BUILTIN_MCP_CATALOG, type BuiltInMcpEntry } from '@/lib/builtin-mcp-catalog';
 import {
   loadAllMcpServers,
   loadDisabledMcpServerNames,
   loadProjectMcpServers,
 } from '@/lib/mcp-loader';
 import { getMcpConnectionMetrics } from '@/lib/mcp-connection-manager';
-import { CODEX_BUILTIN_MCP_SERVERS } from '@/lib/codex/builtin-mcp-servers';
-import { discoverSkills } from '@/lib/skill-discovery';
-import { getDisabledSkills, getExcludedCliToolsForAgent } from '@/lib/extension-state';
-import { getCachedMcpStatus } from '@/lib/agent-sdk-capabilities';
-import { getSession } from '@/lib/db';
+import {
+  CODEX_BUILTIN_MCP_SERVERS,
+  CODEX_INJECTS_USER_CLAUDE_MCP,
+} from '@/lib/codex/builtin-mcp-servers';
+import { getCodexMirroredSkillRoots } from '@/lib/codex/home-isolation';
+import {
+  discoverSkills,
+  getClaudeSdkSkillRoots,
+} from '@/lib/skill-discovery';
+import { getExcludedCliToolsForAgent } from '@/lib/extension-state';
 
 export type InjectionState = 'injected' | 'not_injected' | 'unknown';
 
@@ -46,40 +71,42 @@ export function estimateSkillDescriptionTokens(name: string, description: string
   return Math.max(1, Math.ceil(bytes / CHARS_PER_TOKEN));
 }
 
-export function estimateToolNamesTokens(toolNames: readonly string[]): number {
-  if (toolNames.length === 0) return 0;
-  // Rough per-tool schema baseline when only tool names are known (Claude SDK status)
-  // vs exact schema JSON length when CodePilot Native connection pool holds full schemas.
-  const nameBytes = toolNames.reduce((sum, n) => sum + n.length + 140, 0);
-  return Math.ceil(nameBytes / CHARS_PER_TOKEN);
+function isPathInsideRoot(filePath: string | undefined, rootDir: string): boolean {
+  if (!filePath) return false;
+  const resolvedFile = path.resolve(filePath);
+  const resolvedRoot = path.resolve(rootDir);
+  return resolvedFile === resolvedRoot || resolvedFile.startsWith(resolvedRoot + path.sep);
 }
 
 // ── External MCP Server Matrix ───────────────────────────────────────────
 
 /**
- * Derive per-runtime injection status for a user-configured MCP server.
- * When `liveLoaderState` is omitted, reads the real `loadAllMcpServers()` +
- * `loadDisabledMcpServerNames()` loaders directly.
+ * Derive per-runtime injection status for a user-configured MCP server strictly
+ * from the real runtime loaders (`loadAllMcpServers`, `loadProjectMcpServers`,
+ * `loadDisabledMcpServerNames`, `CODEX_INJECTS_USER_CLAUDE_MCP`).
  */
 export function deriveUserMcpMatrix(input: {
   name: string;
   enabled: boolean;
   source?: string;
   projectCwd?: string;
-  /** Optional pre-loaded snapshots to avoid re-reading disk in tight loops. */
+  /** Optional pre-loaded loader snapshots to avoid re-reading disk in tight loops. */
   activeServerNames?: ReadonlySet<string>;
   disabledServerNames?: ReadonlySet<string>;
 }): RuntimeInjectionMatrix {
-  const activeNames =
-    input.activeServerNames
-    ?? new Set(Object.keys(loadAllMcpServers() ?? {}));
-  const disabledNames =
-    input.disabledServerNames
+  const activeNames = input.activeServerNames ?? (() => {
+    const globalActive = loadAllMcpServers() ?? {};
+    const projectActive = input.projectCwd ? (loadProjectMcpServers(input.projectCwd) ?? {}) : {};
+    return new Set([...Object.keys(globalActive), ...Object.keys(projectActive)]);
+  })();
+  const disabledNames = input.disabledServerNames
     ?? new Set(loadDisabledMcpServerNames(input.projectCwd));
 
   const isDisabled = !input.enabled || disabledNames.has(input.name);
-  const loadedByNative = !isDisabled && (activeNames.has(input.name) || input.enabled);
-  const loadedByClaude = !isDisabled;
+  // Strictly check the real loader result — never fall back to `|| input.enabled`.
+  const loadedByNative = !isDisabled && activeNames.has(input.name);
+  const loadedByClaude = !isDisabled && activeNames.has(input.name);
+  const loadedByCodex = !isDisabled && CODEX_INJECTS_USER_CLAUDE_MCP && activeNames.has(input.name);
 
   return {
     claude_code: loadedByClaude
@@ -96,8 +123,12 @@ export function deriveUserMcpMatrix(input: {
       : {
           runtime: 'claude_code',
           state: 'not_injected',
-          reasonZh: '已在 CodePilot 中停用（通过 deniedMcpServers 排除）',
-          reasonEn: 'Disabled in CodePilot (excluded via deniedMcpServers)',
+          reasonZh: isDisabled
+            ? '已在 CodePilot 中停用（通过 deniedMcpServers 排除）'
+            : '未出现在 Claude Code 可加载 MCP 列表中',
+          reasonEn: isDisabled
+            ? 'Disabled in CodePilot (excluded via deniedMcpServers)'
+            : 'Not present in loaded Claude Code MCP servers',
         },
     codepilot_runtime: loadedByNative
       ? {
@@ -109,34 +140,36 @@ export function deriveUserMcpMatrix(input: {
       : {
           runtime: 'codepilot_runtime',
           state: 'not_injected',
-          reasonZh: '已在 CodePilot 中停用',
-          reasonEn: 'Disabled in CodePilot',
+          reasonZh: isDisabled
+            ? '已在 CodePilot 中停用'
+            : '未出现在 loadAllMcpServers() 加载结果中',
+          reasonEn: isDisabled
+            ? 'Disabled in CodePilot'
+            : 'Not present in loadAllMcpServers() result',
         },
-    codex_runtime: {
-      runtime: 'codex_runtime',
-      state: 'not_injected',
-      reasonZh: 'Codex 不读取 Claude 的 MCP 配置',
-      reasonEn: 'Codex does not read Claude MCP config files',
-    },
+    codex_runtime: loadedByCodex
+      ? {
+          runtime: 'codex_runtime',
+          state: 'injected',
+          reasonZh: 'Codex 运行时通过 MCP 配置注入',
+          reasonEn: 'Injected into Codex Runtime via MCP config',
+        }
+      : {
+          runtime: 'codex_runtime',
+          state: 'not_injected',
+          reasonZh: 'Codex 不读取 Claude 的 MCP 配置',
+          reasonEn: 'Codex does not read Claude MCP config files',
+        },
   };
 }
 
 // ── Built-in MCP Capability Matrix ───────────────────────────────────────
 
 /**
- * Map built-in catalog names to the Codex streamable-HTTP server names
- * registered in `CODEX_BUILTIN_MCP_SERVERS` (derived from the actual registry).
+ * Derive per-runtime injection status for a built-in MCP capability strictly
+ * from `HARNESS_CAPABILITIES` (`capability-contract.ts`) +
+ * `CODEX_BUILTIN_MCP_SERVERS` (`builtin-mcp-servers.ts`).
  */
-const BUILTIN_TO_CODEX_SERVER_KEYS: Record<string, readonly string[]> = {
-  'codepilot-notify': ['codepilot_tasks'],
-  'codepilot-memory': ['codepilot_memory', 'codepilot_memory_write'],
-  'codepilot-widget': ['codepilot_widget'],
-  'codepilot-cli-tools': ['codepilot_cli_tools_read', 'codepilot_cli_tools_write'],
-  'codepilot-dashboard': ['codepilot_dashboard_read', 'codepilot_dashboard_write'],
-  'codepilot-image-gen': [],
-  'codepilot-media': [],
-};
-
 export function deriveBuiltinMcpMatrix(entry: BuiltInMcpEntry): RuntimeInjectionMatrix {
   const triggerZh =
     entry.triggerCondition === 'always'
@@ -151,35 +184,70 @@ export function deriveBuiltinMcpMatrix(entry: BuiltInMcpEntry): RuntimeInjection
         ? 'Injected in bound assistant workspace'
         : 'Injected on demand when keywords match';
 
-  const codexKeys = BUILTIN_TO_CODEX_SERVER_KEYS[entry.name] ?? [];
-  const codexRegistered = codexKeys.some((k) => k in CODEX_BUILTIN_MCP_SERVERS);
+  const toolSet = new Set(entry.toolNames);
+  const matchedCaps = HARNESS_CAPABILITIES.filter((cap) =>
+    cap.toolNames.some((toolName) => toolSet.has(toolName)),
+  );
+
+  const isSupportedInContract = (runtimeId: RuntimeId): boolean => {
+    const expKey = requireRuntimeRegistration(runtimeId).exposureKey;
+    return matchedCaps.some((cap) => cap.exposure[expKey].kind !== 'unsupported');
+  };
+
+  const claudeSupported = isSupportedInContract('claude_code');
+  const nativeSupported = isSupportedInContract('codepilot_runtime');
+  const codexHttpMcpSupported = Object.values(CODEX_BUILTIN_MCP_SERVERS).some(
+    (server) => server.catalogName === entry.name,
+  );
+  const codexProxyOnly = !codexHttpMcpSupported && isSupportedInContract('codex_runtime');
 
   return {
-    claude_code: {
-      runtime: 'claude_code',
-      state: 'injected',
-      reasonZh: `Claude Code 内置 MCP：${triggerZh}`,
-      reasonEn: `Claude Code built-in MCP: ${triggerEn}`,
-    },
-    codepilot_runtime: {
-      runtime: 'codepilot_runtime',
-      state: 'injected',
-      reasonZh: `CodePilot 原生内置工具：${triggerZh}`,
-      reasonEn: `CodePilot native built-in tools: ${triggerEn}`,
-    },
-    codex_runtime: codexRegistered
+    claude_code: claudeSupported
+      ? {
+          runtime: 'claude_code',
+          state: 'injected',
+          reasonZh: `Claude Code 内置 MCP：${triggerZh}`,
+          reasonEn: `Claude Code built-in MCP: ${triggerEn}`,
+        }
+      : {
+          runtime: 'claude_code',
+          state: 'not_injected',
+          reasonZh: 'Claude Code 运行时未接入此内置能力',
+          reasonEn: 'Not wired into Claude Code Runtime',
+        },
+    codepilot_runtime: nativeSupported
+      ? {
+          runtime: 'codepilot_runtime',
+          state: 'injected',
+          reasonZh: `CodePilot 原生内置工具：${triggerZh}`,
+          reasonEn: `CodePilot native built-in tools: ${triggerEn}`,
+        }
+      : {
+          runtime: 'codepilot_runtime',
+          state: 'not_injected',
+          reasonZh: 'CodePilot 运行时未接入此内置能力',
+          reasonEn: 'Not wired into CodePilot Runtime',
+        },
+    codex_runtime: codexHttpMcpSupported
       ? {
           runtime: 'codex_runtime',
           state: 'injected',
           reasonZh: `Codex 通过内置 HTTP MCP 桥接：${triggerZh}`,
           reasonEn: `Codex built-in HTTP MCP bridge: ${triggerEn}`,
         }
-      : {
-          runtime: 'codex_runtime',
-          state: 'not_injected',
-          reasonZh: 'Codex 运行时未接入此内置能力',
-          reasonEn: 'Not wired into Codex Runtime',
-        },
+      : codexProxyOnly
+        ? {
+            runtime: 'codex_runtime',
+            state: 'unknown',
+            reasonZh: '仅 Codex API 代理路径可用，Codex 账号内置 MCP 未接入',
+            reasonEn: 'Available only on Codex API proxy path; not wired into Codex Account built-in MCP',
+          }
+        : {
+            runtime: 'codex_runtime',
+            state: 'not_injected',
+            reasonZh: 'Codex 运行时未接入此内置能力',
+            reasonEn: 'Not wired into Codex Runtime',
+          },
   };
 }
 
@@ -189,25 +257,33 @@ export function deriveSkillMatrix(input: {
   name: string;
   source: 'global' | 'project' | 'plugin' | 'installed' | 'sdk';
   installedSource?: 'agents' | 'claude';
+  filePath?: string;
+  workingDirectory?: string;
   enabled: boolean;
+  /** Optional pre-loaded `discoverSkills()` snapshots to avoid re-scanning disk per row. */
+  nativeDiscoveredNames?: ReadonlySet<string>;
+  nativeAllDiscoveredNames?: ReadonlySet<string>;
 }): RuntimeInjectionMatrix {
   const disabled = !input.enabled;
+  const key = input.name.toLowerCase();
 
-  // CodePilot Runtime loads via `skill-discovery.ts` (project/global/installed;
-  // NOT Claude plugins and NOT Claude SDK built-in commands).
-  const nativeSupportedSource =
-    input.source === 'global'
-    || input.source === 'project'
-    || input.source === 'installed';
+  // 1. CodePilot Runtime — derived directly from `discoverSkills(cwd)`
+  const discoveredNames = input.nativeDiscoveredNames
+    ?? new Set(discoverSkills(input.workingDirectory).map((s) => s.name.toLowerCase()));
+  const allDiscoveredNames = input.nativeAllDiscoveredNames
+    ?? new Set(discoverSkills(input.workingDirectory, { includeDisabled: true }).map((s) => s.name.toLowerCase()));
 
-  const codepilotCell: RuntimeInjectionCell = !nativeSupportedSource
+  const nativeLoaded = discoveredNames.has(key);
+  const nativeExcludedByToggle = !nativeLoaded && allDiscoveredNames.has(key);
+
+  const codepilotCell: RuntimeInjectionCell = nativeLoaded
     ? {
         runtime: 'codepilot_runtime',
-        state: 'not_injected',
-        reasonZh: 'CodePilot 运行时不加载 Claude 插件或 SDK 内置技能',
-        reasonEn: 'CodePilot Runtime does not load Claude plugin or SDK built-in skills',
+        state: 'injected',
+        reasonZh: 'CodePilot 运行时通过 discoverSkills() 加载',
+        reasonEn: 'Loaded by CodePilot Runtime via discoverSkills()',
       }
-    : disabled
+    : nativeExcludedByToggle
       ? {
           runtime: 'codepilot_runtime',
           state: 'not_injected',
@@ -216,17 +292,22 @@ export function deriveSkillMatrix(input: {
         }
       : {
           runtime: 'codepilot_runtime',
-          state: 'injected',
-          reasonZh: 'CodePilot 运行时通过 Skill 工具加载',
-          reasonEn: 'Loaded by CodePilot Runtime Skill tool',
+          state: 'not_injected',
+          reasonZh: 'CodePilot 运行时的 discoverSkills() 未扫描此来源',
+          reasonEn: 'Not scanned by CodePilot Runtime discoverSkills()',
         };
 
-  // Claude Code SDK loads `~/.claude/*`, `.claude/*`, plugins, and SDK built-ins
-  // via `settingSources`, and does NOT scan `~/.agents/skills`.
-  // Per live POC (2026-12-01), SDK `u56(q)` returns hardcoded "on", so
-  // `skillOverrides` cannot disable individual skills without touching files.
-  const claudeLoadsThisSource = !(input.source === 'installed' && input.installedSource === 'agents');
-  const claudeCell: RuntimeInjectionCell = !claudeLoadsThisSource
+  // 2. Claude Code — derived from `getClaudeSdkSkillRoots(cwd)` (settingSources) + plugin/sdk sources
+  const claudeRoots = getClaudeSdkSkillRoots(input.workingDirectory);
+  const agentsRoot = path.join(os.homedir(), '.agents', 'skills');
+  const inAgentsRoot = isPathInsideRoot(input.filePath, agentsRoot)
+    || (input.source === 'installed' && input.installedSource === 'agents');
+  const inClaudeRoots = input.filePath
+    ? claudeRoots.some((root) => isPathInsideRoot(input.filePath, root))
+    : (input.source === 'global' || input.source === 'project' || (input.source === 'installed' && input.installedSource === 'claude'));
+  const claudeLoadsThisSkill = !inAgentsRoot && (inClaudeRoots || input.source === 'plugin' || input.source === 'sdk');
+
+  const claudeCell: RuntimeInjectionCell = !claudeLoadsThisSkill
     ? {
         runtime: 'claude_code',
         state: 'not_injected',
@@ -248,10 +329,25 @@ export function deriveSkillMatrix(input: {
           reasonEn: 'Loaded by Claude Code via settingSources',
         };
 
-  // Codex app-server mirrors `~/.codex/skills` (see `home-isolation.ts`) and
-  // does NOT read `~/.claude/*` or Claude plugins.
-  const codexCell: RuntimeInjectionCell =
-    input.source === 'installed' && input.installedSource === 'agents'
+  // 3. Codex — derived directly from `getCodexMirroredSkillRoots()` (`home-isolation.ts`)
+  const codexRoots = getCodexMirroredSkillRoots();
+  const inCodexMirroredRoots = input.filePath
+    ? codexRoots.some((root) => isPathInsideRoot(input.filePath, root))
+    : false;
+
+  const codexCell: RuntimeInjectionCell = inCodexMirroredRoots
+    ? {
+        runtime: 'codex_runtime',
+        state: 'injected',
+        switchUnsupported: disabled || undefined,
+        reasonZh: disabled
+          ? '此运行时不受开关控制（来自 Codex 镜像的 ~/.codex/skills）'
+          : 'Codex 通过隔离目录镜像 ~/.codex/skills 加载',
+        reasonEn: disabled
+          ? 'Not controlled by switch (loaded from mirrored ~/.codex/skills)'
+          : 'Loaded by Codex via mirrored ~/.codex/skills',
+      }
+    : inAgentsRoot
       ? {
           runtime: 'codex_runtime',
           state: 'unknown',
@@ -266,8 +362,8 @@ export function deriveSkillMatrix(input: {
       : {
           runtime: 'codex_runtime',
           state: 'not_injected',
-          reasonZh: 'Codex 不读取 Claude 的 Skill 目录',
-          reasonEn: 'Codex does not read Claude skill directories',
+          reasonZh: 'Codex 仅镜像 ~/.codex/skills，不读取此目录',
+          reasonEn: 'Codex only mirrors ~/.codex/skills and does not read this directory',
         };
 
   return {
@@ -285,9 +381,27 @@ export function deriveCliToolMatrix(input: {
 }): RuntimeInjectionMatrix {
   const excluded = getExcludedCliToolsForAgent();
   const effectiveEnabled = input.enabled && !excluded.has(input.id.trim().toLowerCase());
+  const cliCap = getCapability('cli_tools');
+  const codexHasCliMcp = Object.values(CODEX_BUILTIN_MCP_SERVERS).some(
+    (s) => s.catalogName === 'codepilot-cli-tools',
+  );
 
-  const makeCell = (runtime: RuntimeId): RuntimeInjectionCell =>
-    effectiveEnabled
+  const makeCell = (runtime: RuntimeId): RuntimeInjectionCell => {
+    const expKey = requireRuntimeRegistration(runtime).exposureKey;
+    const runtimeWired = runtime === 'codex_runtime'
+      ? codexHasCliMcp
+      : Boolean(cliCap && cliCap.exposure[expKey].kind !== 'unsupported');
+
+    if (!runtimeWired) {
+      return {
+        runtime,
+        state: 'not_injected',
+        reasonZh: '该运行时未接入内置 CLI 工具目录',
+        reasonEn: 'Built-in CLI tools catalog is not wired into this runtime',
+      };
+    }
+
+    return effectiveEnabled
       ? {
           runtime,
           state: 'injected',
@@ -300,6 +414,7 @@ export function deriveCliToolMatrix(input: {
           reasonZh: '已停用，不再向 Agent 介绍（本机程序仍在）',
           reasonEn: 'Disabled from Agent catalog (binary stays installed)',
         };
+  };
 
   return {
     claude_code: makeCell('claude_code'),
@@ -308,121 +423,309 @@ export function deriveCliToolMatrix(input: {
   };
 }
 
-// ── Active Turn Mounts (for Chat Context Popover) ────────────────────────
+// ── Recorded Active Turn Mounts (Actual Turn Assembly Results) ───────────
 
 export interface TurnMountedMcpItem {
   name: string;
+  kind: 'builtin' | 'external';
   toolCount: number | null;
+  /**
+   * Real serialized tool-schema estimate (CodePilot Native) or `null` when the
+   * runtime does not expose raw schemas (Claude Code / Codex). Never a fixed
+   * per-tool placeholder formula.
+   */
   estimatedTokens: number | null;
   lastConnectMs?: number;
 }
 
 export interface TurnMountedSkillItem {
   name: string;
-  estimatedTokens: number;
+  /** Estimated from real skill name + description text, or `null` if description unavailable. */
+  estimatedTokens: number | null;
 }
 
 export interface TurnMountedExtensionsSnapshot {
   runtimeId: RuntimeId;
+  recordedAt: number;
   mcps: TurnMountedMcpItem[];
   skills: TurnMountedSkillItem[];
-  totalEstimatedTokens: number;
+  /** Sum of known `estimatedTokens`, or `null` when no mounted item has a real estimate. */
+  totalEstimatedTokens: number | null;
+  /** True when at least one mounted item lacks a real token estimate. */
+  hasUnestimatedItems: boolean;
 }
 
-/**
- * Assemble the truthful list of external MCP servers and Skills mounted for a
- * turn under `(runtimeId, workingDirectory, sessionId)` directly from the real
- * loaders (`loadAllMcpServers`, `loadProjectMcpServers`, `getMcpConnectionMetrics`,
- * `getCachedMcpStatus`, `discoverSkills`).
- */
-export function buildTurnMountedExtensionsSnapshot(input: {
-  runtimeId: RuntimeId;
-  workingDirectory?: string;
-  sessionId?: string;
-}): TurnMountedExtensionsSnapshot {
-  const { runtimeId, workingDirectory, sessionId } = input;
-  const mcps: TurnMountedMcpItem[] = [];
-  const skills: TurnMountedSkillItem[] = [];
+const MAX_RECORDED_SESSIONS = 200;
+const GLOBAL_TURN_MOUNTS_KEY = '__codepilot_turn_mounts_v1__';
 
-  // 1. Mounted external MCP servers
-  if (runtimeId !== 'codex_runtime') {
-    const globalEnabled = loadAllMcpServers() ?? {};
-    const projectEnabled = loadProjectMcpServers(workingDirectory) ?? {};
-    const mergedNames = Array.from(
-      new Set([...Object.keys(globalEnabled), ...Object.keys(projectEnabled)]),
-    ).sort();
+function getTurnMountsStore(): Map<string, TurnMountedExtensionsSnapshot> {
+  const g = globalThis as Record<string, unknown>;
+  if (!(g[GLOBAL_TURN_MOUNTS_KEY] instanceof Map)) {
+    g[GLOBAL_TURN_MOUNTS_KEY] = new Map<string, TurnMountedExtensionsSnapshot>();
+  }
+  return g[GLOBAL_TURN_MOUNTS_KEY] as Map<string, TurnMountedExtensionsSnapshot>;
+}
 
-    if (runtimeId === 'codepilot_runtime') {
-      const nativeMetrics = getMcpConnectionMetrics();
-      for (const name of mergedNames) {
-        const m = nativeMetrics[name];
-        const toolCount = m && m.status === 'connected' ? m.tools : null;
-        const estimatedTokens = m?.estimatedTokens ?? null;
-        mcps.push({
-          name,
-          toolCount,
-          estimatedTokens,
-          ...(m?.lastConnectMs !== undefined ? { lastConnectMs: m.lastConnectMs } : {}),
-        });
-      }
+function finalizeTurnSnapshot(
+  runtimeId: RuntimeId,
+  mcps: TurnMountedMcpItem[],
+  skills: TurnMountedSkillItem[],
+): TurnMountedExtensionsSnapshot {
+  const sortedMcps = [...mcps].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === 'external' ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  const sortedSkills = [...skills].sort((a, b) => a.name.localeCompare(b.name));
+
+  let sum = 0;
+  let hasAnyEstimate = false;
+  let hasUnestimatedItems = false;
+
+  for (const m of sortedMcps) {
+    if (typeof m.estimatedTokens === 'number') {
+      sum += m.estimatedTokens;
+      hasAnyEstimate = true;
     } else {
-      // claude_code — pull discovered tools from cached SDK status when available
-      const session = sessionId ? getSession(sessionId) : null;
-      const providerId = session?.provider_id || 'env';
-      const sdkStatuses = getCachedMcpStatus(providerId) ?? [];
-      const sdkByName = new Map(sdkStatuses.map((s) => [s.name, s]));
-      for (const name of mergedNames) {
-        const s = sdkByName.get(name);
-        const toolNames = s?.tools?.map((t) => t.name) ?? [];
-        const toolCount = toolNames.length > 0 ? toolNames.length : null;
-        const estimatedTokens = toolNames.length > 0 ? estimateToolNamesTokens(toolNames) : null;
-        mcps.push({
-          name,
-          toolCount,
-          estimatedTokens,
-        });
-      }
+      hasUnestimatedItems = true;
     }
   }
-
-  // 2. Mounted Skills
-  if (runtimeId === 'codepilot_runtime') {
-    // Native Runtime respects `disabled_skills_json` via `discoverSkills()`
-    const loaded = discoverSkills(workingDirectory);
-    for (const sk of loaded) {
-      skills.push({
-        name: sk.name,
-        estimatedTokens: estimateSkillDescriptionTokens(sk.name, sk.description),
-      });
-    }
-  } else if (runtimeId === 'claude_code') {
-    // Claude Code ignores `disabled_skills_json` (live POC confirmed) and skips ~/.agents/skills
-    const allDiscovered = discoverSkills(workingDirectory, { includeDisabled: true });
-    for (const sk of allDiscovered) {
-      if (sk.filePath && sk.filePath.includes('/.agents/skills/')) continue;
-      skills.push({
-        name: sk.name,
-        estimatedTokens: estimateSkillDescriptionTokens(sk.name, sk.description),
-      });
+  for (const s of sortedSkills) {
+    if (typeof s.estimatedTokens === 'number') {
+      sum += s.estimatedTokens;
+      hasAnyEstimate = true;
+    } else {
+      hasUnestimatedItems = true;
     }
   }
-  // codex_runtime: Codex reads ~/.codex/skills internally; CodePilot does not
-  // inject Claude's MCPs or skills into Codex.
-
-  // Deduplicate/sort skills by name
-  skills.sort((a, b) => a.name.localeCompare(b.name));
-
-  // Suppress unused import warning when disabled set is consulted indirectly
-  void getDisabledSkills;
-
-  const totalEstimatedTokens =
-    mcps.reduce((sum, m) => sum + (m.estimatedTokens ?? 0), 0)
-    + skills.reduce((sum, s) => sum + s.estimatedTokens, 0);
 
   return {
     runtimeId,
-    mcps,
-    skills,
-    totalEstimatedTokens,
+    recordedAt: Date.now(),
+    mcps: sortedMcps,
+    skills: sortedSkills,
+    totalEstimatedTokens: hasAnyEstimate ? sum : null,
+    hasUnestimatedItems,
   };
 }
+
+export function recordTurnMountedExtensions(
+  sessionId: string,
+  snapshot: TurnMountedExtensionsSnapshot,
+): void {
+  if (!sessionId) return;
+  const store = getTurnMountsStore();
+  if (store.has(sessionId)) {
+    store.delete(sessionId);
+  }
+  store.set(sessionId, snapshot);
+  while (store.size > MAX_RECORDED_SESSIONS) {
+    const oldest = store.keys().next().value;
+    if (oldest !== undefined) store.delete(oldest);
+    else break;
+  }
+}
+
+export function getRecordedTurnMountedExtensions(
+  sessionId: string | undefined | null,
+): TurnMountedExtensionsSnapshot | null {
+  if (!sessionId) return null;
+  return getTurnMountsStore().get(sessionId) ?? null;
+}
+
+export function clearRecordedTurnMountedExtensions(sessionId?: string): void {
+  const store = getTurnMountsStore();
+  if (sessionId) {
+    store.delete(sessionId);
+  } else {
+    store.clear();
+  }
+}
+
+/**
+ * Record the ACTUAL extensions assembled for a `codepilot_runtime` turn
+ * (called directly from `agent-loop.ts` right after `syncMcpConnections` + `assembleTools`).
+ */
+export function recordNativeTurnMounts(
+  sessionId: string,
+  input: {
+    workingDirectory?: string;
+    externalMcpNames: readonly string[];
+    builtinToolNames?: readonly string[];
+  },
+): TurnMountedExtensionsSnapshot {
+  const nativeMetrics = getMcpConnectionMetrics();
+  const mcps: TurnMountedMcpItem[] = [];
+
+  for (const name of Array.from(new Set(input.externalMcpNames))) {
+    const m = nativeMetrics[name];
+    mcps.push({
+      name,
+      kind: 'external',
+      toolCount: m && m.status === 'connected' ? m.tools : null,
+      estimatedTokens: typeof m?.estimatedTokens === 'number' ? m.estimatedTokens : null,
+      ...(typeof m?.lastConnectMs === 'number' ? { lastConnectMs: m.lastConnectMs } : {}),
+    });
+  }
+
+  if (input.builtinToolNames && input.builtinToolNames.length > 0) {
+    const activeToolSet = new Set(input.builtinToolNames);
+    for (const entry of BUILTIN_MCP_CATALOG) {
+      const mountedCount = entry.toolNames.filter((tn) => activeToolSet.has(tn)).length;
+      if (mountedCount > 0) {
+        mcps.push({
+          name: entry.name,
+          kind: 'builtin',
+          toolCount: mountedCount,
+          estimatedTokens: null,
+        });
+      }
+    }
+  }
+
+  const loadedSkills = discoverSkills(input.workingDirectory);
+  const skills: TurnMountedSkillItem[] = loadedSkills.map((sk) => ({
+    name: sk.name,
+    estimatedTokens: estimateSkillDescriptionTokens(sk.name, sk.description),
+  }));
+
+  const snapshot = finalizeTurnSnapshot('codepilot_runtime', mcps, skills);
+  recordTurnMountedExtensions(sessionId, snapshot);
+  return snapshot;
+}
+
+/**
+ * Record the ACTUAL extensions reported by Claude Agent SDK for a `claude_code`
+ * turn (called directly from `claude-client.ts` on `system/init`).
+ * Does NOT invent fixed per-tool token estimates for MCP servers.
+ */
+export function recordClaudeTurnMounts(
+  sessionId: string,
+  input: {
+    workingDirectory?: string;
+    sdkMcpServers?: ReadonlyArray<{ name: string; status?: string; tools?: ReadonlyArray<{ name: string }> }>;
+    builtinMcpNames?: readonly string[];
+    sdkSkills?: readonly string[];
+  },
+): TurnMountedExtensionsSnapshot {
+  const builtinSet = new Set(input.builtinMcpNames ?? []);
+  const catalogByName = new Map(BUILTIN_MCP_CATALOG.map((e) => [e.name, e]));
+  const mcps: TurnMountedMcpItem[] = [];
+  const seenMcp = new Set<string>();
+
+  for (const srv of input.sdkMcpServers ?? []) {
+    if (!srv?.name) continue;
+    // Skip disconnected / failed / disabled servers
+    if (srv.status && srv.status !== 'connected') continue;
+    seenMcp.add(srv.name);
+    const isBuiltin = builtinSet.has(srv.name) || catalogByName.has(srv.name);
+    const catalogEntry = catalogByName.get(srv.name);
+    const toolCount = Array.isArray(srv.tools) && srv.tools.length > 0
+      ? srv.tools.length
+      : (catalogEntry ? catalogEntry.toolNames.length : null);
+    mcps.push({
+      name: srv.name,
+      kind: isBuiltin ? 'builtin' : 'external',
+      toolCount,
+      // Claude Code SDK does not expose raw MCP tool JSON schemas — never fabricate an estimate.
+      estimatedTokens: null,
+    });
+  }
+
+  for (const name of builtinSet) {
+    if (seenMcp.has(name)) continue;
+    const catalogEntry = catalogByName.get(name);
+    mcps.push({
+      name,
+      kind: 'builtin',
+      toolCount: catalogEntry ? catalogEntry.toolNames.length : null,
+      estimatedTokens: null,
+    });
+  }
+
+  const localSkills = discoverSkills(input.workingDirectory, { includeDisabled: true });
+  const localByName = new Map(localSkills.map((s) => [s.name.toLowerCase(), s]));
+  const seenSkills = new Set<string>();
+  const skills: TurnMountedSkillItem[] = [];
+
+  for (const rawName of input.sdkSkills ?? []) {
+    const clean = String(rawName || '').trim().replace(/^\//, '');
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seenSkills.has(key)) continue;
+    seenSkills.add(key);
+    const matched = localByName.get(key);
+    skills.push({
+      name: matched?.name ?? clean,
+      estimatedTokens: matched
+        ? estimateSkillDescriptionTokens(matched.name, matched.description)
+        : null,
+    });
+  }
+
+  const snapshot = finalizeTurnSnapshot('claude_code', mcps, skills);
+  recordTurnMountedExtensions(sessionId, snapshot);
+  return snapshot;
+}
+
+/**
+ * Record the ACTUAL built-in MCP servers and mirrored Codex skills mounted for
+ * a `codex_runtime` turn (called directly from `codex/runtime.ts` right after
+ * `codexMcpServers` is assembled).
+ */
+export function recordCodexTurnMounts(
+  sessionId: string,
+  input: {
+    codexMcpServerNames: readonly string[];
+  },
+): TurnMountedExtensionsSnapshot {
+  const mcps: TurnMountedMcpItem[] = [];
+  const catalogByName = new Map(BUILTIN_MCP_CATALOG.map((e) => [e.name, e]));
+
+  for (const serverName of Array.from(new Set(input.codexMcpServerNames))) {
+    const registered = CODEX_BUILTIN_MCP_SERVERS[serverName];
+    const catalogEntry = registered ? catalogByName.get(registered.catalogName) : undefined;
+    mcps.push({
+      name: serverName,
+      kind: registered ? 'builtin' : 'external',
+      toolCount: catalogEntry ? catalogEntry.toolNames.length : null,
+      // Codex app-server does not expose raw MCP tool JSON schemas.
+      estimatedTokens: null,
+    });
+  }
+
+  // Scan mirrored Codex skill roots (`~/.codex/skills`) directly
+  const skills: TurnMountedSkillItem[] = [];
+  const seen = new Set<string>();
+  for (const root of getCodexMirroredSkillRoots()) {
+    if (!fs.existsSync(root)) continue;
+    try {
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          const skillFile = path.join(root, entry.name, 'SKILL.md');
+          if (fs.existsSync(skillFile)) {
+            const key = entry.name.toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              let est: number | null = null;
+              try {
+                const content = fs.readFileSync(skillFile, 'utf-8');
+                const descMatch = content.match(/^description:\s*(.+)$/m);
+                if (descMatch) {
+                  est = estimateSkillDescriptionTokens(entry.name, descMatch[1].trim());
+                }
+              } catch { /* unreadable */ }
+              skills.push({ name: entry.name, estimatedTokens: est });
+            }
+          }
+        }
+      }
+    } catch { /* skip inaccessible */ }
+  }
+
+  const snapshot = finalizeTurnSnapshot('codex_runtime', mcps, skills);
+  recordTurnMountedExtensions(sessionId, snapshot);
+  return snapshot;
+}
+
+// Keep RUNTIME_IDS referenced for compile-time verification of matrix keys
+void RUNTIME_IDS;

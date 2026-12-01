@@ -163,18 +163,21 @@ export function AssistantWorkspaceSection() {
   }, []);
 
   useEffect(() => {
-    void Promise.resolve().then(() => fetchWorkspace());
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial mount fetch
+    fetchWorkspace();
   }, [fetchWorkspace]);
 
   useEffect(() => {
     if (workspace?.path && workspace.valid !== false) {
-      void Promise.resolve().then(() => fetchSummary());
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch summary when workspace loads
+      fetchSummary();
     }
   }, [workspace?.path, workspace?.valid, fetchSummary]);
 
   useEffect(() => {
-    if (workspace?.path && activeTab === 'taxonomy') void Promise.resolve().then(() => fetchTaxonomy());
-    if (workspace?.path && activeTab === 'index') void Promise.resolve().then(() => fetchIndexStats());
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch tab data on tab change
+    if (workspace?.path && activeTab === 'taxonomy') fetchTaxonomy();
+    if (workspace?.path && activeTab === 'index') fetchIndexStats();
   }, [workspace?.path, activeTab, fetchTaxonomy, fetchIndexStats]);
 
   // Execute the actual save + optional auto-navigate

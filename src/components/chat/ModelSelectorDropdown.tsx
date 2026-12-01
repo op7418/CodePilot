@@ -89,6 +89,10 @@ interface ModelSelectorDropdownProps {
   globalDefaultModel?: string;
   globalDefaultProvider?: string;
   runtimeApplied?: RuntimeId;
+  /** Optional allowlist of runtimes to display (e.g. ['codepilot_runtime'] for assistant chats). */
+  allowedRuntimes?: readonly RuntimeId[];
+  /** Exclude harness-only providers (env / codex_account) — used for assistant chats. */
+  excludeHarnessProviders?: boolean;
   onRuntimeChange?: (runtime: RuntimeId) => void;
   runtimeChangeDisabled?: boolean;
   isLoading?: boolean;
@@ -138,10 +142,24 @@ export function ModelSelectorDropdown({
   globalDefaultModel,
   globalDefaultProvider,
   runtimeApplied,
+  allowedRuntimes,
+  excludeHarnessProviders,
   onRuntimeChange,
   runtimeChangeDisabled,
   isLoading,
 }: ModelSelectorDropdownProps) {
+  const visibleRuntimeIds = useMemo(
+    () => (allowedRuntimes && allowedRuntimes.length > 0
+      ? RUNTIME_IDS.filter((id) => allowedRuntimes.includes(id))
+      : RUNTIME_IDS),
+    [allowedRuntimes],
+  );
+  const effectiveProviderGroups = useMemo(
+    () => (excludeHarnessProviders
+      ? providerGroups.filter((g) => g.provider_id !== 'env' && g.provider_id !== 'codex_account')
+      : providerGroups),
+    [excludeHarnessProviders, providerGroups],
+  );
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -168,11 +186,14 @@ export function ModelSelectorDropdown({
     const currentRaw = typeof window === 'undefined'
       ? null
       : localStorage.getItem(MODEL_ROUTE_FAVORITES_KEY);
-    const storedFavorites = parseModelRouteFavorites(currentRaw);
+    const storedFavorites = parseModelRouteFavorites(currentRaw).filter((fav) =>
+      visibleRuntimeIds.includes(fav.runtimeId)
+      && (!excludeHarnessProviders || (fav.providerInstanceId !== 'env' && fav.providerInstanceId !== 'codex_account')),
+    );
     setFavorites(storedFavorites);
     setRecent(readRecentModels());
-    setLane(activeRuntime);
-  }, [runtimeApplied]);
+    setLane(visibleRuntimeIds.includes(activeRuntime) ? activeRuntime : visibleRuntimeIds[0]);
+  }, [excludeHarnessProviders, runtimeApplied, visibleRuntimeIds]);
 
   const favoriteIds = useMemo(
     () => new Set(favorites.map((favorite) =>
@@ -194,7 +215,7 @@ export function ModelSelectorDropdown({
   const routes = useMemo(() => {
     if (lane === 'favorites') {
       return favorites.flatMap((favorite, catalogOrder): ModelRoute[] => {
-        const group = providerGroups.find((candidate) =>
+        const group = effectiveProviderGroups.find((candidate) =>
           candidate.provider_id === favorite.providerInstanceId);
         const option = (group?.models as ModelOption[] | undefined)?.find((candidate) =>
           candidate.value === favorite.modelId);
@@ -232,7 +253,7 @@ export function ModelSelectorDropdown({
 
     let catalogOrder = 0;
     const live: ModelRoute[] = [];
-    for (const group of providerGroups) {
+    for (const group of effectiveProviderGroups) {
       for (const option of group.models as ModelOption[]) {
         const selectable = !option.supportedRuntimes
           || option.supportedRuntimes.includes(lane);
@@ -255,7 +276,7 @@ export function ModelSelectorDropdown({
       }
     }
     return live;
-  }, [favoriteIds, favorites, lane, providerGroups, recentTimes, t]);
+  }, [effectiveProviderGroups, favoriteIds, favorites, lane, recentTimes, t]);
 
   const visibleRoutes = useMemo(() => {
     const ranked = rankModelRoutes(routes, query);
@@ -386,23 +407,25 @@ export function ModelSelectorDropdown({
                 Runtime
               </div>
               {RUNTIME_IDS.map((runtimeId) => (
-                <button
-                  key={runtimeId}
-                  type="button"
-                  disabled={runtimeChangeDisabled}
-                  title={runtimeChangeDisabled
-                    ? t('composer.runtimeLocked' as TranslationKey)
-                    : undefined}
-                  onClick={() => handleRuntimeSelect(runtimeId)}
-                  className={cn(
-                    'flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50',
-                    lane === runtimeId && 'bg-accent text-accent-foreground',
-                  )}
-                  aria-pressed={lane === runtimeId}
-                >
-                  <RuntimeIcon runtime={runtimeId} size={16} />
-                  <span className="truncate">{t(runtimeTranslationKeys(runtimeId).label)}</span>
-                </button>
+                !visibleRuntimeIds.includes(runtimeId) ? null : (
+                  <button
+                    key={runtimeId}
+                    type="button"
+                    disabled={runtimeChangeDisabled}
+                    title={runtimeChangeDisabled
+                      ? t('composer.runtimeLocked' as TranslationKey)
+                      : undefined}
+                    onClick={() => handleRuntimeSelect(runtimeId)}
+                    className={cn(
+                      'flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50',
+                      lane === runtimeId && 'bg-accent text-accent-foreground',
+                    )}
+                    aria-pressed={lane === runtimeId}
+                  >
+                    <RuntimeIcon runtime={runtimeId} size={16} />
+                    <span className="truncate">{t(runtimeTranslationKeys(runtimeId).label)}</span>
+                  </button>
+                )
               ))}
             </nav>
 

@@ -1322,6 +1322,8 @@ export function MessageInput({
                   globalDefaultModel={globalDefaultModel}
                   globalDefaultProvider={globalDefaultProvider}
                   runtimeApplied={runtime === 'auto' ? runtimeApplied : runtime}
+                  allowedRuntimes={isAssistantProject ? ['codepilot_runtime'] : undefined}
+                  excludeHarnessProviders={isAssistantProject}
                   onRuntimeChange={onRuntimeChange}
                   runtimeChangeDisabled={isStreaming || runtimeChangeDisabled}
                   isLoading={isProviderLoading}

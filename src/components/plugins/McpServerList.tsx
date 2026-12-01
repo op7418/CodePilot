@@ -180,23 +180,33 @@ export function McpServerList({
         const typeInfo = getServerTypeInfo(server);
         const runtime = statusByName.get(name);
         const nativeMetric = nativeMetrics?.[name];
-        const statusPill = runtime ? getLocalizedMcpStatusPill(runtime.status, t) : null;
         const isReconnecting = reconnecting.has(name);
         const isToggling = toggling.has(name);
         const isDisabled = server.enabled === false;
+        // When a server is disabled via the toggle, never show stale connected
+        // status or latency metrics from an earlier session.
+        const effectiveRuntime = isDisabled ? undefined : runtime;
+        const effectiveNativeMetric = isDisabled ? undefined : nativeMetric;
+        const statusPill = isDisabled
+          ? getLocalizedMcpStatusPill('disabled', t)
+          : effectiveRuntime
+            ? getLocalizedMcpStatusPill(effectiveRuntime.status, t)
+            : null;
         const isProjectReadOnly = server._source === 'project';
         const deleteDisabledReason = isProjectReadOnly
           ? t('mcp.readOnlyReason.project' as TranslationKey)
           : null;
 
         const toolCount =
-          (nativeMetric && nativeMetric.tools > 0 ? nativeMetric.tools : undefined)
-          ?? (runtime?.tools && runtime.tools.length > 0 ? runtime.tools.length : undefined);
+          (effectiveNativeMetric && effectiveNativeMetric.tools > 0 ? effectiveNativeMetric.tools : undefined)
+          ?? (effectiveRuntime?.tools && effectiveRuntime.tools.length > 0 ? effectiveRuntime.tools.length : undefined);
 
+        // Only show token estimate when backed by real serialized schemas (Native)
+        // or real tool descriptions — never fabricate with a fixed placeholder size.
         const estTokens =
-          nativeMetric?.estimatedTokens
-          ?? (runtime?.tools && runtime.tools.length > 0
-            ? Math.ceil(runtime.tools.reduce((sum, tl) => sum + tl.name.length + (tl.description?.length ?? 100) + 40, 0) / 4)
+          effectiveNativeMetric?.estimatedTokens
+          ?? (effectiveRuntime?.tools && effectiveRuntime.tools.length > 0 && effectiveRuntime.tools.every((tl) => typeof tl.description === 'string' && tl.description.length > 0)
+            ? Math.ceil(effectiveRuntime.tools.reduce((sum, tl) => sum + tl.name.length + (tl.description?.length ?? 0), 0) / 4)
             : undefined);
 
         const recentCalls = recentCallsByServer?.[name] ?? 0;
@@ -281,7 +291,7 @@ export function McpServerList({
             <ExtensionRuntimeMatrixRow matrix={matrices?.[name]} className="mt-0.5" />
 
             {/* Row 4: Real / labeled-estimated impact metrics (only present fields) */}
-            {(toolCount !== undefined || estTokens !== undefined || typeof nativeMetric?.lastConnectMs === 'number' || recentCalls > 0) && (
+            {(toolCount !== undefined || estTokens !== undefined || typeof effectiveNativeMetric?.lastConnectMs === 'number' || recentCalls > 0) && (
               <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
                 {toolCount !== undefined && (
                   <span>{t('mcp.toolCount' as TranslationKey, { count: toolCount })}</span>
@@ -296,13 +306,13 @@ export function McpServerList({
                     </span>
                   </>
                 )}
-                {typeof nativeMetric?.lastConnectMs === 'number' && (
+                {typeof effectiveNativeMetric?.lastConnectMs === 'number' && (
                   <>
                     {(toolCount !== undefined || (estTokens !== undefined && estTokens > 0)) && <span aria-hidden>·</span>}
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <span className="cursor-help underline decoration-dotted underline-offset-2" onClick={(e) => e.stopPropagation()}>
-                          {t('plugins.metrics.connectMs' as TranslationKey, { ms: nativeMetric.lastConnectMs })}
+                          {t('plugins.metrics.connectMs' as TranslationKey, { ms: effectiveNativeMetric.lastConnectMs })}
                         </span>
                       </TooltipTrigger>
                       <TooltipContent side="top" className="text-xs">
@@ -313,7 +323,7 @@ export function McpServerList({
                 )}
                 {recentCalls > 0 && (
                   <>
-                    {(toolCount !== undefined || (estTokens !== undefined && estTokens > 0) || typeof nativeMetric?.lastConnectMs === 'number') && <span aria-hidden>·</span>}
+                    {(toolCount !== undefined || (estTokens !== undefined && estTokens > 0) || typeof effectiveNativeMetric?.lastConnectMs === 'number') && <span aria-hidden>·</span>}
                     <span>
                       {t('plugins.metrics.recentCalls' as TranslationKey, {
                         turns: recentTurnsSampled,

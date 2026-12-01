@@ -2523,6 +2523,30 @@ export function streamClaudeSdk(options: ClaudeStreamOptions): ReadableStream<st
                   // session that had plugins doesn't leak into a session without plugins.
                   // capProviderId is defined at line 786 in the same scope.
                   setCachedPlugins(capProviderId, Array.isArray(initMsg.plugins) ? initMsg.plugins : []);
+
+                  // Record actual mounted extensions reported by SDK init for this turn.
+                  if (sessionId) {
+                    try {
+                      const { recordClaudeTurnMounts } = await import('./extension-injection-matrix');
+                      const rawMcpList = Array.isArray(initMsg.mcp_servers)
+                        ? (initMsg.mcp_servers as Array<{ name?: string; status?: string; tools?: Array<{ name: string }> }>)
+                        : [];
+                      const sdkSkillList = Array.isArray(initMsg.skills)
+                        ? initMsg.skills.map((s) => (typeof s === 'string' ? s : (s as { name?: string })?.name || '')).filter(Boolean)
+                        : (Array.isArray(initMsg.slash_commands)
+                            ? initMsg.slash_commands.map((c) => String(c || '')).filter(Boolean)
+                            : []);
+                      recordClaudeTurnMounts(sessionId, {
+                        workingDirectory: resolvedWorkingDirectory.path,
+                        sdkMcpServers: rawMcpList
+                          .filter((m): m is { name: string; status?: string; tools?: Array<{ name: string }> } => typeof m?.name === 'string'),
+                        builtinMcpNames: Object.keys(queryOptions.mcpServers ?? {}),
+                        sdkSkills: sdkSkillList,
+                      });
+                    } catch {
+                      // Best-effort observability — never block turn execution
+                    }
+                  }
                 } else if (sysMsg.subtype === 'status') {
                   // SDK sends status messages when permission mode changes (e.g. ExitPlanMode)
                   const statusMsg = sysMsg as SDKSystemMessage & { permissionMode?: string };

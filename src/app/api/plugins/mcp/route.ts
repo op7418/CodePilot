@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { invalidateMcpCache, loadAllMcpServers, loadDisabledMcpServerNames } from '@/lib/mcp-loader';
+import { invalidateMcpCache, loadAllMcpServers, loadDisabledMcpServerNames, loadProjectMcpServers } from '@/lib/mcp-loader';
 import { getMcpConnectionMetrics } from '@/lib/mcp-connection-manager';
 import { getRecentExtensionInvocations } from '@/lib/extension-state';
 import {
@@ -82,8 +82,11 @@ export async function GET(): Promise<NextResponse<MCPConfigResponse | ErrorRespo
       }
     }
 
-    const activeNames = new Set(Object.keys(loadAllMcpServers() ?? {}));
-    const disabledNames = new Set(loadDisabledMcpServerNames());
+    const activeNames = new Set([
+      ...Object.keys(loadAllMcpServers() ?? {}),
+      ...Object.keys(loadProjectMcpServers(process.cwd()) ?? {}),
+    ]);
+    const disabledNames = new Set(loadDisabledMcpServerNames(process.cwd()));
     const matrices: Record<string, RuntimeInjectionMatrix> = {};
     for (const [name, server] of Object.entries(mcpServers)) {
       matrices[name] = deriveUserMcpMatrix({

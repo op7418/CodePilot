@@ -51,7 +51,7 @@ export async function validateRuntimeRoute(
   let resolved: ReturnType<typeof resolveRouteProvider> | undefined;
 
   if (route.providerId === 'env') {
-    if (route.runtimeId !== 'claude_code') {
+    if (route.runtimeId === 'codex_runtime') {
       return { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' };
     }
     const exists = ENV_CLAUDE_CODE_MODELS.some(model =>

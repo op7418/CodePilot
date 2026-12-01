@@ -16,6 +16,7 @@ import {
   deriveSkillMatrix,
   estimateSkillDescriptionTokens,
 } from "@/lib/extension-injection-matrix";
+import { discoverSkills } from "@/lib/skill-discovery";
 
 interface SkillFile {
   name: string;
@@ -448,6 +449,14 @@ export async function GET(request: NextRequest) {
     // tokens, and recent invocation counts.
     const disabledSkills = getDisabledSkills();
     const recent = getRecentExtensionInvocations(20);
+    // Call the real Native Runtime loader once so every skill's CodePilot cell
+    // reflects the actual `discoverSkills()` output.
+    const nativeDiscoveredNames = new Set(
+      discoverSkills(cwd).map((s) => s.name.trim().toLowerCase()),
+    );
+    const nativeAllDiscoveredNames = new Set(
+      discoverSkills(cwd, { includeDisabled: true }).map((s) => s.name.trim().toLowerCase()),
+    );
     const annotated = all.map((skill) => {
       const enabled = !disabledSkills.has(skill.name.trim().toLowerCase());
       const recentCalls = recent.skillByName[skill.name.trim().toLowerCase()] ?? 0;
@@ -461,7 +470,11 @@ export async function GET(request: NextRequest) {
           name: skill.name,
           source: skill.source,
           installedSource: skill.installedSource,
+          filePath: skill.filePath,
+          workingDirectory: cwd,
           enabled,
+          nativeDiscoveredNames,
+          nativeAllDiscoveredNames,
         }),
       };
     });

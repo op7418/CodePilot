@@ -77,6 +77,8 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
   const [runtimeInfos, setRuntimeInfos] = useState<CliToolRuntimeInfo[]>([]);
   const [extraDetected, setExtraDetected] = useState<CliToolRuntimeInfo[]>([]);
   const [disabledIds, setDisabledIds] = useState<Set<string>>(new Set());
+  const [removedIds, setRemovedIds] = useState<Set<string>>(new Set());
+  const [removedTools, setRemovedTools] = useState<Array<{ id: string; version?: string; binPath?: string }>>([]);
   const [matrices, setMatrices] = useState<Record<string, RuntimeInjectionMatrixDto>>({});
   const [platform, setPlatform] = useState<string>('');
   const [hasBrew, setHasBrew] = useState(true);
@@ -102,6 +104,8 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
       setRuntimeInfos(installedData.tools || []);
       setExtraDetected(installedData.extra || []);
       setDisabledIds(new Set(Array.isArray(installedData.disabledIds) ? installedData.disabledIds : []));
+      setRemovedIds(new Set(Array.isArray(installedData.removedIds) ? installedData.removedIds : []));
+      setRemovedTools(Array.isArray(installedData.removedTools) ? installedData.removedTools : []);
       setMatrices(installedData.matrices || {});
       setPlatform(installedData.platform || '');
       setHasBrew(installedData.hasBrew !== false);
@@ -161,6 +165,7 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
   });
 
   const recommendedTools = catalog.filter(t => {
+    if (removedIds.has(t.id.toLowerCase())) return false;
     const info = getRuntimeInfo(t.id);
     return !info || info.status === 'not_installed';
   });
@@ -530,6 +535,55 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
         <p className="text-sm text-muted-foreground py-8 text-center">
           {t('plugins.search.noResults' as TranslationKey)}
         </p>
+      )}
+
+      {/* Removed from CodePilot — reversible restore list */}
+      {removedTools.length > 0 && !query && (
+        <section className="space-y-3" data-testid="cli-removed-section">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-medium text-muted-foreground">
+              {t('cliTools.removedSectionTitle' as TranslationKey, { count: removedTools.length })}
+            </h2>
+          </div>
+          <div className="rounded-lg border border-border/50 bg-card/50 divide-y divide-border/40">
+            {removedTools.map((rt) => {
+              const catMatch = catalog.find((c) => c.id.toLowerCase() === rt.id.toLowerCase());
+              const label = catMatch?.name || rt.id;
+              return (
+                <div key={rt.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-medium text-foreground">{label}</span>
+                    {rt.version && (
+                      <span className="ml-2 text-[11px] text-muted-foreground">v{rt.version}</span>
+                    )}
+                    <p className="text-[11px] text-muted-foreground">
+                      {t('cliTools.removedItemHint' as TranslationKey)}
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs shrink-0"
+                    onClick={async () => {
+                      try {
+                        const res = await fetch('/api/cli-tools/remove', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ id: rt.id, restore: true }),
+                        });
+                        if (res.ok) {
+                          await fetchData();
+                        }
+                      } catch { /* ignore */ }
+                    }}
+                  >
+                    {t('cliTools.restoreAction' as TranslationKey)}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* Detail dialog */}

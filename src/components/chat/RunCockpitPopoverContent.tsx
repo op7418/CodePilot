@@ -51,9 +51,16 @@ interface RunStatusIssue {
 
 interface TurnMountsDto {
   runtimeId: "claude_code" | "codepilot_runtime" | "codex_runtime";
-  mcps: Array<{ name: string; toolCount: number | null; estimatedTokens: number | null }>;
-  skills: Array<{ name: string; estimatedTokens: number }>;
-  totalEstimatedTokens: number;
+  recordedAt: number;
+  mcps: Array<{
+    name: string;
+    kind: "builtin" | "external";
+    toolCount: number | null;
+    estimatedTokens: number | null;
+  }>;
+  skills: Array<{ name: string; estimatedTokens: number | null }>;
+  totalEstimatedTokens: number | null;
+  hasUnestimatedItems: boolean;
 }
 
 function formatCompactEstTokens(tokens: number): string {
@@ -111,8 +118,9 @@ export function RunCockpitPopoverContent({
   const { t } = useTranslation();
   const state = useOverviewData();
   const { status: claudeStatus } = useClaudeStatus();
-  const { sessionId: panelSessionId, workingDirectory: panelWorkingDirectory } = usePanel();
+  const { sessionId: panelSessionId } = usePanel();
   const [turnMounts, setTurnMounts] = useState<TurnMountsDto | null>(null);
+  const [turnMountsLoaded, setTurnMountsLoaded] = useState(false);
   // Settings is route-level split — cross-section CTAs router.push the
   // route path so the navigation actually switches pages.
   const router = useRouter();
@@ -146,28 +154,29 @@ export function RunCockpitPopoverContent({
     ? "native"
     : sessionPinnedAgentRuntime ?? settingRuntime;
 
-  const effectiveRuntimeId: "claude_code" | "codepilot_runtime" | "codex_runtime" =
-    effectiveRuntime === "claude-code-sdk"
-      ? "claude_code"
-      : effectiveRuntime === "codex_runtime"
-        ? "codex_runtime"
-        : "codepilot_runtime";
-
   useEffect(() => {
     let active = true;
-    const params = new URLSearchParams({ runtime: effectiveRuntimeId });
-    if (panelSessionId) params.set("sessionId", panelSessionId);
-    if (panelWorkingDirectory) params.set("cwd", panelWorkingDirectory);
+    if (!panelSessionId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- no session yet, nothing recorded
+      setTurnMounts(null);
+      setTurnMountsLoaded(true);
+      return;
+    }
+    const params = new URLSearchParams({ sessionId: panelSessionId });
     fetch(`/api/plugins/turn-mounts?${params.toString()}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: TurnMountsDto | null) => {
-        if (active && data) setTurnMounts(data);
+      .then((data: { snapshot?: TurnMountsDto | null } | null) => {
+        if (!active) return;
+        setTurnMounts(data?.snapshot ?? null);
+        setTurnMountsLoaded(true);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setTurnMountsLoaded(true);
+      });
     return () => {
       active = false;
     };
-  }, [effectiveRuntimeId, panelSessionId, panelWorkingDirectory]);
+  }, [panelSessionId, usage.used]);
   // Global SDK→native fallback notice: only meaningful when this session
   // follows the global runtime. Suppressed under explicit pin.
   const runtimeFallback =
@@ -334,7 +343,31 @@ export function RunCockpitPopoverContent({
     </div>
   );
 
-  const turnMountsBlock = turnMounts ? (() => {
+  const turnMountsBlock = turnMountsLoaded ? (() => {
+    if (!turnMounts) {
+      return (
+        <div className="flex flex-col gap-1.5 text-xs" data-testid="turn-mounts-section">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="font-medium text-foreground">
+              {t("runStatus.turnMountsTitle" as TranslationKey)}
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            {t("runStatus.turnMountsPending" as TranslationKey)}
+          </p>
+          <div className="pt-0.5">
+            <button
+              type="button"
+              onClick={() => router.push("/plugins")}
+              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+            >
+              {t("runStatus.manageExtensions" as TranslationKey)}
+              <CodePilotIcon name="external" size={10} aria-hidden />
+            </button>
+          </div>
+        </div>
+      );
+    }
     const visibleMcps = turnMounts.mcps.slice(0, 3);
     const extraMcpCount = Math.max(0, turnMounts.mcps.length - visibleMcps.length);
     const visibleSkills = turnMounts.skills.slice(0, 3);
@@ -346,7 +379,7 @@ export function RunCockpitPopoverContent({
           <span className="font-medium text-foreground">
             {t("runStatus.turnMountsTitle" as TranslationKey)}
           </span>
-          {turnMounts.totalEstimatedTokens > 0 && (
+          {turnMounts.totalEstimatedTokens !== null && turnMounts.totalEstimatedTokens > 0 && (
             <span className="text-[11px] font-mono text-muted-foreground">
               {t("runStatus.turnMountsEstTotal" as TranslationKey, {
                 tokens: formatCompactEstTokens(turnMounts.totalEstimatedTokens),
@@ -387,7 +420,10 @@ export function RunCockpitPopoverContent({
                 <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
                   {visibleSkills.map((s) => (
                     <span key={s.name} className="font-mono text-foreground/85">
-                      {s.name} {formatCompactEstTokens(s.estimatedTokens)}
+                      {s.name}
+                      {s.estimatedTokens !== null && s.estimatedTokens > 0
+                        ? ` ${formatCompactEstTokens(s.estimatedTokens)}`
+                        : ""}
                     </span>
                   ))}
                   {extraSkillCount > 0 && (
@@ -397,6 +433,11 @@ export function RunCockpitPopoverContent({
                   )}
                 </div>
               </div>
+            )}
+            {turnMounts.hasUnestimatedItems && (
+              <p className="text-[10px] text-muted-foreground/80">
+                {t("runStatus.turnMountsPartialEst" as TranslationKey)}
+              </p>
             )}
           </div>
         )}

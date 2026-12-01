@@ -95,6 +95,8 @@ describe('Phase 3 — Usage stats runtime filter, model grouping & token-only UI
     assert.equal(claude.summary.cache_read_tokens, 400);
     assert.equal(claude.summary.cache_creation_tokens, 80);
     assert.equal(claude.summary.uncached_input_tokens, 100);
+    assert.equal(claude.summary.total_all_tokens, 630);
+    assert.ok(claude.summary.total_all_tokens >= (claude.summary.cache_read_tokens ?? 0) + (claude.summary.cache_creation_tokens ?? 0));
     assert.equal(claude.summary.cache_rate_complete, true);
 
     const native = getTokenUsageStats(7, undefined, { runtime: 'codepilot_runtime' });
@@ -157,6 +159,8 @@ describe('Phase 3 — Usage stats runtime filter, model grouping & token-only UI
     assert.match(uiSrc, /usage\.cacheHitRate/);
     assert.match(uiSrc, /usage\.sessions/);
     assert.match(uiSrc, /usage\.totalTokens/);
+    assert.match(uiSrc, /usage\.cacheLowCoverage/);
+    assert.match(uiSrc, /usage\.otherModels/);
     assert.match(uiSrc, /usage-runtime-filter/);
   });
 });

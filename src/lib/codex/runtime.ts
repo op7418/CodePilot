@@ -682,6 +682,16 @@ export const codexRuntime: AgentRuntime = {
             codexMcpServers[cliWrite.name] = cliWrite.entry;
           }
           const hasMcp = Object.keys(codexMcpServers).length > 0;
+          // Record actual mounted extensions (built-in HTTP MCPs + mirrored Codex skills)
+          // for this turn so the in-chat "本轮挂载" UI shows real Codex mounts.
+          try {
+            const { recordCodexTurnMounts } = await import('@/lib/extension-injection-matrix');
+            recordCodexTurnMounts(sessionId, {
+              codexMcpServerNames: Object.keys(codexMcpServers),
+            });
+          } catch {
+            // Best-effort observability — never block turn execution
+          }
           // Fingerprint the injected MCP set; a resume whose fingerprint
           // differs starts a fresh thread (below) so a continuation can't
           // bind to a stale tool set.

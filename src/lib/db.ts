@@ -5576,6 +5576,8 @@ export function getTokenUsageStats(
   summary: {
     total_input_tokens: number;
     total_output_tokens: number;
+    /** Non-overlapping total across uncached input + output + cache read + cache write. */
+    total_all_tokens: number;
     total_cost: number | null;
     total_sessions: number;
     usage_turns: number;
@@ -5626,6 +5628,18 @@ export function getTokenUsageStats(
     SELECT
       SUM(json_extract(m.token_usage, '$.input_tokens')) AS total_input_tokens,
       SUM(json_extract(m.token_usage, '$.output_tokens')) AS total_output_tokens,
+      SUM(
+        CASE
+          WHEN json_extract(m.token_usage, '$.normalized.schemaVersion') = 2
+            AND json_type(m.token_usage, '$.normalized.uncachedInputTokens') IN ('integer', 'real')
+          THEN json_extract(m.token_usage, '$.normalized.uncachedInputTokens')
+            + COALESCE(json_extract(m.token_usage, '$.normalized.cacheReadInputTokens'), 0)
+            + COALESCE(json_extract(m.token_usage, '$.normalized.cacheWriteInputTokens'), 0)
+            + json_extract(m.token_usage, '$.output_tokens')
+          ELSE json_extract(m.token_usage, '$.input_tokens')
+            + json_extract(m.token_usage, '$.output_tokens')
+        END
+      ) AS total_all_tokens,
       COUNT(DISTINCT m.session_id) AS total_sessions,
       COUNT(*) AS usage_turns,
       SUM(CASE
@@ -5671,6 +5685,7 @@ export function getTokenUsageStats(
   `).get(...queryParams) as {
     total_input_tokens: number | null;
     total_output_tokens: number | null;
+    total_all_tokens: number | null;
     total_sessions: number;
     usage_turns: number;
     known_cost: number | null;
@@ -5684,6 +5699,7 @@ export function getTokenUsageStats(
   const summary = {
     total_input_tokens: rawSummary.total_input_tokens ?? 0,
     total_output_tokens: rawSummary.total_output_tokens ?? 0,
+    total_all_tokens: rawSummary.total_all_tokens ?? ((rawSummary.total_input_tokens ?? 0) + (rawSummary.total_output_tokens ?? 0)),
     total_cost: rawSummary.usage_turns > 0
       && rawSummary.cost_known_turns === rawSummary.usage_turns
       ? rawSummary.known_cost

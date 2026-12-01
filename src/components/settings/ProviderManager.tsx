@@ -1181,11 +1181,6 @@ export function ProviderManager() {
         }
         if (hasEnvClaude) {
           claudeHarnessInfo.push({ label: t('provider.mgr.source'), value: t('provider.mgr.environment') });
-        } else if (claudeCliStatus?.connected) {
-          claudeHarnessInfo.push({
-            label: t('provider.harness.authStatus'),
-            value: t('provider.harness.loginManagedByCli'),
-          });
         }
 
         const claudeHarnessStatus: ProviderCardStatus =
@@ -1219,7 +1214,7 @@ export function ProviderManager() {
                 </div>
               </div>
 
-              <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+              <div className="grid gap-4 grid-cols-1 md:grid-cols-2 items-start">
                 {/* Claude Code Harness card — login state, CLI version, Manage link. No API Key input, no quota block. */}
                 <ProviderCard
                   isZh={isZh}
@@ -1393,7 +1388,7 @@ export function ProviderManager() {
                       <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
                         {t('provider.categoryOAuth')}
                       </h4>
-                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2 items-start">
                         {openaiAuth?.authenticated && (
                           <ProviderCard
                             isZh={isZh}
@@ -1448,7 +1443,7 @@ export function ProviderManager() {
                       <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
                         {t('provider.mgr.officialApiDirect')}
                       </h4>
-                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2 items-start">
                         {officialDbProviders.map(renderLlmDbProviderCard)}
                       </div>
                     </section>
@@ -1460,7 +1455,7 @@ export function ProviderManager() {
                       <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
                         {t('provider.mgr.codePlans')}
                       </h4>
-                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2 items-start">
                         {codePlanDbProviders.map(renderLlmDbProviderCard)}
                       </div>
                     </section>
@@ -1472,7 +1467,7 @@ export function ProviderManager() {
                       <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
                         {t('provider.mgr.thirdPartyRelay')}
                       </h4>
-                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2 items-start">
                         {thirdpartyDbProviders.map(renderLlmDbProviderCard)}
                       </div>
                     </section>
@@ -1484,7 +1479,7 @@ export function ProviderManager() {
                       <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
                         {t('provider.mediaProviders')}
                       </h4>
-                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                      <div className="grid gap-4 grid-cols-1 md:grid-cols-2 items-start">
                         {hasXaiMedia && renderXaiOAuthMediaCard()}
                         {imageDbProviders.map(renderImageProviderCard)}
                       </div>

@@ -88,16 +88,29 @@ export function getSkill(name: string, workingDirectory?: string): SkillDefiniti
   return skills.find(s => s.name === name || s.name.toLowerCase() === name.toLowerCase());
 }
 
+export function getNativeSkillRoots(workingDirectory?: string): string[] {
+  return getSkillDirs(workingDirectory || process.cwd());
+}
+
+/**
+ * Skill directories scanned by Claude Agent SDK via `settingSources: ['user', 'project']`.
+ * Excludes `~/.agents/skills` (scanned by CodePilot Native Runtime, not Claude Code SDK).
+ */
+export function getClaudeSdkSkillRoots(workingDirectory?: string): string[] {
+  const cwd = workingDirectory || process.cwd();
+  return [
+    path.join(cwd, '.claude', 'skills'),
+    path.join(cwd, '.claude', 'commands'),
+    path.join(os.homedir(), '.claude', 'skills'),
+    path.join(os.homedir(), '.claude', 'commands'),
+  ];
+}
+
 // ── Internal ────────────────────────────────────────────────────
 
 function getSkillDirs(cwd: string): string[] {
   return [
-    // Project-level first (higher priority)
-    path.join(cwd, '.claude', 'skills'),
-    path.join(cwd, '.claude', 'commands'),
-    // Then user-level
-    path.join(os.homedir(), '.claude', 'skills'),
-    path.join(os.homedir(), '.claude', 'commands'),
+    ...getClaudeSdkSkillRoots(cwd),
     path.join(os.homedir(), '.agents', 'skills'),
   ];
 }

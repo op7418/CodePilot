@@ -249,7 +249,8 @@ export function ChatListPanel({ open, hasUpdate, readyToInstall }: ChatListPanel
 
   // Fetch on mount
   useEffect(() => {
-    void Promise.resolve().then(() => fetchSessions());
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial mount fetch
+    fetchSessions();
     return () => {
       abortRef.current?.abort();
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -443,7 +444,8 @@ export function ChatListPanel({ open, hasUpdate, readyToInstall }: ChatListPanel
     if (currentKeys !== newKeys && !localStorage.getItem(initKey)) {
       saveCollapsedProjects(toCollapse);
       localStorage.setItem(initKey, "1");
-      void Promise.resolve().then(() => setCollapsedProjects(toCollapse));
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time initial collapse state sync
+      setCollapsedProjects(toCollapse);
     }
   }, [projectGroups, collapsedProjects]);
 

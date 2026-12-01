@@ -38,7 +38,8 @@
 | 6 | 停用 Skill 与移除 CLI 工具**绝不**移动、改名、删除用户磁盘文件，也不替用户执行系统卸载命令；无法在某个运行时受控时必须在矩阵格显式声明「此运行时不受开关控制」 | `src/lib/extension-state.ts`、`src/lib/extension-injection-matrix.ts` |
 | 7 | 只读扩展（插件 Skill、SDK 内置 Skill、项目 `.mcp.json`、内置 MCP）的删除操作必须保留在菜单中并置灰附带原因，不得静默隐藏或点击后返回 404 | `src/lib/skills-editability.ts`、`ExtensionCardMenu` |
 | 8 | 影响指标严格区分实测与估算：CodePilot MCP 连接耗时为真实测量值（`lastConnectMs`）；Claude Code / Codex 不上报时显式标注「此运行时不提供」，不写 0、不拿 TTFT 冒充；MCP 工具定义与 Skill 描述 token 数必须标「估算」 | `src/lib/mcp-connection-manager.ts`、`McpServerList.tsx`、`McpServerDetailDialog.tsx` |
-| 9 | 所有 MCP 运行状态药丸走 i18n（禁止写死英文 `Connected`/`Failed` 等）；无活动会话时显示「打开一个对话后可查看」 | `src/components/plugins/McpServerList.tsx`、`McpServerDetailDialog.tsx`、`McpManager.tsx` |
+| 9 | 所有 MCP 运行状态药丸走 i18n（禁止写死英文 `Connected`/`Failed` 等）；无活动会话时显示「打开一个对话后可查看」；已停用服务器强制标「已停用」且不显示陈旧连接状态/耗时 | `src/components/plugins/McpServerList.tsx`、`McpServerDetailDialog.tsx`、`McpManager.tsx` |
+| 10 | 「本轮挂载」必须来自三运行时真实执行期记录（`agent-loop.ts`、`claude-client.ts` `system/init`、`codex/runtime.ts`），未执行过回合返回 `null`；禁止按当前配置现算或用固定每工具字符数造估算；CLI「从 CodePilot 移除」必须在 UI 提供一键恢复 | `src/lib/extension-injection-matrix.ts`、`src/app/api/plugins/turn-mounts/route.ts`、`CliToolsManager.tsx` |
 
 ## 4. 改动检查表
 

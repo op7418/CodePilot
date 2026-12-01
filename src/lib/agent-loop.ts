@@ -295,6 +295,18 @@ export function runAgentLoop(options: AgentLoopOptions): ReadableStream<string> 
           toolSystemPrompts = assembled.systemPrompts;
         }
 
+        // Record actual mounted extensions for this turn (for in-chat "本轮挂载" UI).
+        try {
+          const { recordNativeTurnMounts } = await import('./extension-injection-matrix');
+          recordNativeTurnMounts(sessionId, {
+            workingDirectory: workingDirectory || process.cwd(),
+            externalMcpNames: Object.keys(mcpServers ?? {}),
+            builtinToolNames: Object.keys(tools),
+          });
+        } catch {
+          // Best-effort observability — never block turn execution
+        }
+
         // Phase 5d Phase 2 P1 fix (2026-05-17) — augment system
         // prompt with tool-specific context snippets EVEN WHEN no
         // base systemPrompt was provided. The compiler-produced

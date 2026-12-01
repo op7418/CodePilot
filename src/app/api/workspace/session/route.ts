@@ -47,12 +47,17 @@ export async function POST(request: NextRequest) {
       }
 
       if (!session) {
-        const model = typeof body.model === 'string' ? body.model : '';
-        const provider_id = typeof body.provider_id === 'string' ? body.provider_id : '';
+        const rawProviderId = typeof body.provider_id === 'string' ? body.provider_id.trim() : '';
+        // Ignore harness-only client hints (e.g. localStorage 'env' / 'codex_account')
+        // so assistant session creation resolves a valid CodePilot provider cleanly.
+        const safeProviderId = rawProviderId && !isHarnessOnlyProviderId(rawProviderId)
+          ? rawProviderId
+          : '';
+        const model = safeProviderId && typeof body.model === 'string' ? body.model : '';
         const callScene = mode === 'onboarding' ? 'user_onboarding' : 'user_checkin';
         const route = resolveAutomaticSessionRoute(callScene, {
           modelId: model || undefined,
-          providerId: provider_id || undefined,
+          providerId: safeProviderId || undefined,
         });
         session = createSession(
           undefined,

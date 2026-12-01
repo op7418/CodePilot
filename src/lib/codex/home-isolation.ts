@@ -254,6 +254,18 @@ export function resolveSourceCodexHome(
   return path.resolve(nonEmpty(env.CODEX_HOME) ?? path.join(homeDir, '.codex'));
 }
 
+/**
+ * Skill directories mirrored from the user's Codex home into the isolated
+ * CodePilot Codex home. Derived directly from `SHARED_DIRECTORIES`.
+ */
+export function getCodexMirroredSkillRoots(
+  env: CodexHomeEnvironment = process.env,
+  homeDir: string = os.homedir(),
+): string[] {
+  if (!(SHARED_DIRECTORIES as readonly string[]).includes('skills')) return [];
+  return [path.join(resolveSourceCodexHome(env, homeDir), 'skills')];
+}
+
 export function resolveCodePilotCodexHome(
   env: CodexHomeEnvironment = process.env,
   homeDir: string = os.homedir(),

@@ -171,15 +171,22 @@ export function AssistantRuntimeCard({
             {t('assistant.providerModelLabel' as TranslationKey)}
           </span>
           <div className="flex flex-1 min-w-0 items-center justify-between gap-3">
-            <span
-              className={
-                hasRoute
-                  ? "text-xs font-medium text-foreground truncate"
-                  : "text-xs text-status-warning-foreground"
-              }
-            >
-              {routeSummary}
-            </span>
+            <div className="min-w-0 space-y-0.5">
+              <span
+                className={
+                  hasRoute
+                    ? "block text-xs font-medium text-foreground truncate"
+                    : "block text-xs text-status-warning-foreground"
+                }
+              >
+                {routeSummary}
+              </span>
+              {hasRoute && assistantRuntime?.source === 'resolved' && (
+                <p className="text-[11px] text-muted-foreground">
+                  {t('assistant.runtimeAutoModelHint' as TranslationKey)}
+                </p>
+              )}
+            </div>
             <Button
               variant="outline"
               size="sm"

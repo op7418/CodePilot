@@ -375,9 +375,8 @@ function NewChatPageInner() {
     const controller = new AbortController();
     // Keep the provider preference intact while failing closed for the current
     // route until MessageInput resolves its model capability descriptor.
-    void Promise.resolve().then(() => {
-      if (!controller.signal.aborted) setEffectiveContext1m(false);
-    });
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- synchronous send-gate reset on provider change
+    setEffectiveContext1m(false);
     fetch(`/api/providers/options?providerId=${encodeURIComponent(pid)}`, { signal: controller.signal })
       .then(r => r.ok ? r.json() : null)
       .then(data => {
@@ -418,9 +417,8 @@ function NewChatPageInner() {
     // stayed disabled). Reset `modelReady` for the duration of the new
     // fetch so consumers see a definite "still resolving" beat instead
     // of the previous run's verdict.
-    void Promise.resolve().then(() => {
-      if (!cancelled) setModelReady(false);
-    });
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- synchronous send-gate reset while loading models
+    setModelReady(false);
 
     // Fetch models filtered by the **current** session runtime param —
     // empty pin → 'auto' (server resolves), explicit pin → that value

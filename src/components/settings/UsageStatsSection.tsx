@@ -33,6 +33,7 @@ interface UsageStatsResponse {
   summary: {
     total_input_tokens: number;
     total_output_tokens: number;
+    total_all_tokens?: number;
     total_sessions: number;
     usage_turns: number;
     cache_read_tokens: number | null;
@@ -222,8 +223,13 @@ export function UsageStatsSection() {
     setRuntimeFilter(typed);
   };
 
-  // Derive daily stacked bar chart grouped genuinely by model
-  const { chartData, models } = deriveChartData(data?.daily ?? [], days);
+  // Derive daily stacked bar chart grouped genuinely by model (top 4 + "Other"
+  // so every series gets its own distinct color from the 5-token palette).
+  const { chartData, models } = deriveChartData(
+    data?.daily ?? [],
+    days,
+    (otherCount) => t('usage.otherModels', { count: otherCount }),
+  );
   // Derive daily token breakdown (input / output / cache read / cache write)
   const breakdownData = deriveTokenBreakdownData(data?.daily ?? [], days);
   const hasAnyCacheInDaily = breakdownData.some(
@@ -232,16 +238,18 @@ export function UsageStatsSection() {
   const isZh = locale === 'zh';
 
   const summary = data?.summary;
-  const totalTokens = summary
-    ? summary.total_input_tokens + summary.total_output_tokens
-    : 0;
-
-  const hasCacheTokens =
+  const totalCacheTokens =
     summary !== undefined
-    && (summary.cache_read_tokens !== null || summary.cache_creation_tokens !== null);
-  const totalCacheTokens = hasCacheTokens
-    ? (summary.cache_read_tokens ?? 0) + (summary.cache_creation_tokens ?? 0)
-    : null;
+    && (summary.cache_read_tokens !== null || summary.cache_creation_tokens !== null)
+      ? (summary.cache_read_tokens ?? 0) + (summary.cache_creation_tokens ?? 0)
+      : null;
+  const hasCacheTokens = totalCacheTokens !== null;
+
+  // Non-overlapping total across input + output + cache read + cache write so
+  // "总 Token" is always >= "缓存 Token".
+  const totalTokens = summary
+    ? (summary.total_all_tokens ?? (summary.total_input_tokens + summary.total_output_tokens + (totalCacheTokens ?? 0)))
+    : 0;
 
   const cacheDenominator =
     summary !== undefined
@@ -254,6 +262,17 @@ export function UsageStatsSection() {
     cacheDenominator !== null && cacheDenominator > 0
       ? ((summary?.cache_read_tokens ?? 0) / cacheDenominator) * 100
       : undefined;
+
+  // Guard against displaying a misleading giant hit-rate headline when only a
+  // tiny fraction of turns in the window reported cache fields (e.g. 29/1854).
+  const cacheCoverage =
+    summary && summary.usage_turns > 0
+      ? summary.cache_eligible_turns / summary.usage_turns
+      : 0;
+  const cacheCoverageLow =
+    summary !== undefined
+    && summary.cache_eligible_turns > 0
+    && cacheCoverage < 0.2;
 
   const cacheTokensSub = (() => {
     if (!summary || !hasCacheTokens) {
@@ -269,10 +288,23 @@ export function UsageStatsSection() {
     return parts.join(' · ') || undefined;
   })();
 
+  const cacheHitValue = (() => {
+    if (loading) return "–";
+    if (cacheCoverageLow) return t('usage.cacheLowCoverage');
+    return formatPercent(cacheRate);
+  })();
+
   const cacheHitSub = (() => {
     if (!summary) return undefined;
     if (summary.cache_eligible_turns === 0) {
       return summary.usage_turns > 0 ? t('usage.cacheNoData') : undefined;
+    }
+    if (cacheCoverageLow && cacheRate !== undefined) {
+      return t('usage.cacheLowCoverageSub', {
+        reported: summary.cache_eligible_turns,
+        total: summary.usage_turns,
+        rate: formatPercent(cacheRate),
+      });
     }
     if (!summary.cache_rate_complete) {
       return t('usage.cachePartialTurns', {
@@ -340,7 +372,13 @@ export function UsageStatsSection() {
           value={loading ? "–" : formatTokens(totalTokens)}
           sub={
             summary
-              ? `${t('usage.input')} ${formatTokens(summary.total_input_tokens)} · ${t('usage.output')} ${formatTokens(summary.total_output_tokens)}`
+              ? [
+                  `${t('usage.input')} ${formatTokens(summary.total_input_tokens)}`,
+                  `${t('usage.output')} ${formatTokens(summary.total_output_tokens)}`,
+                  ...(totalCacheTokens !== null && totalCacheTokens > 0
+                    ? [`${t('usage.cacheTokens')} ${formatTokens(totalCacheTokens)}`]
+                    : []),
+                ].join(' · ')
               : undefined
           }
         />
@@ -357,7 +395,7 @@ export function UsageStatsSection() {
         />
         <StatCard
           label={t('usage.cacheHitRate')}
-          value={loading ? "–" : formatPercent(cacheRate)}
+          value={cacheHitValue}
           sub={cacheHitSub}
         />
         <StatCard
@@ -623,7 +661,13 @@ function deriveTokenBreakdownData(
   return result;
 }
 
-function deriveChartData(daily: UsageStatsResponse["daily"], days: number): {
+const MAX_DISTINCT_MODELS = COLOR_PALETTE.length - 1; // Top 4 + "Other" = 5 distinct palette slots
+
+function deriveChartData(
+  daily: UsageStatsResponse["daily"],
+  days: number,
+  formatOtherLabel: (otherCount: number) => string,
+): {
   chartData: Array<Record<string, string | number>>;
   models: string[];
 } {
@@ -634,20 +678,38 @@ function deriveChartData(daily: UsageStatsResponse["daily"], days: number): {
     model: row.model || "unknown",
   }));
 
-  const modelSet = new Set<string>();
+  // Rank models by total tokens across the window; collapse tail beyond Top 4 into "Other"
+  // so every chart series has a unique color from the 5-token palette.
+  const totalsByModel = new Map<string, number>();
   for (const row of normalised) {
-    modelSet.add(row.model);
+    const total = (row.uncached_input_tokens ?? row.input_tokens)
+      + row.output_tokens
+      + (row.cache_read_tokens ?? 0)
+      + (row.cache_creation_tokens ?? 0);
+    totalsByModel.set(row.model, (totalsByModel.get(row.model) || 0) + total);
   }
-  const models = Array.from(modelSet).sort();
+  const rankedModels = Array.from(totalsByModel.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([m]) => m);
+
+  const hasTail = rankedModels.length > COLOR_PALETTE.length;
+  const topModels = hasTail ? rankedModels.slice(0, MAX_DISTINCT_MODELS) : rankedModels;
+  const topSet = new Set(topModels);
+  const otherLabel = hasTail ? formatOtherLabel(rankedModels.length - topModels.length) : null;
+  const models = otherLabel ? [...topModels, otherLabel] : topModels;
 
   const byDate = new Map<string, Record<string, number>>();
   for (const row of normalised) {
-    const total = row.input_tokens + row.output_tokens;
+    const total = (row.uncached_input_tokens ?? row.input_tokens)
+      + row.output_tokens
+      + (row.cache_read_tokens ?? 0)
+      + (row.cache_creation_tokens ?? 0);
     if (!byDate.has(row.date)) {
       byDate.set(row.date, {});
     }
     const entry = byDate.get(row.date)!;
-    entry[row.model] = (entry[row.model] || 0) + total;
+    const bucket = topSet.has(row.model) ? row.model : (otherLabel ?? row.model);
+    entry[bucket] = (entry[bucket] || 0) + total;
   }
 
   const allDates: string[] = [];

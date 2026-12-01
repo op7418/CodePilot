@@ -46,6 +46,8 @@ export interface BuiltinMcpRouteCtx {
 export interface BuiltinMcpServerEntry {
   /** Codex `mcp_servers` namespace + route path segment. */
   readonly serverName: string;
+  /** Canonical built-in catalog name (`BUILTIN_MCP_CATALOG[].name`). */
+  readonly catalogName: string;
   /** Tool-call approval policy (see module doc). */
   readonly elicitationPolicy: ElicitationPolicy;
   /** Build a fresh server instance for one stateless request. */
@@ -64,9 +66,18 @@ function authorizeAssistantWorkspace(workspacePath: string): BuiltinMcpAuth {
     : { ok: false, status: 403, message: 'Workspace not authorized for this MCP' };
 }
 
+/**
+ * Whether Codex Runtime injects user-configured Claude MCP servers
+ * (`~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`).
+ * Single source of truth consumed by `codex/runtime.ts` and the
+ * extension injection matrix (`extension-injection-matrix.ts`).
+ */
+export const CODEX_INJECTS_USER_CLAUDE_MCP = false as const;
+
 export const CODEX_BUILTIN_MCP_SERVERS: Readonly<Record<string, BuiltinMcpServerEntry>> = {
   codepilot_memory: {
     serverName: 'codepilot_memory',
+    catalogName: 'codepilot-memory',
     elicitationPolicy: 'auto_accept', // read-only memo reads (auto_safe)
     create: ({ workspacePath, sessionId }) => createMemorySearchMcpServer(workspacePath, { access: 'read', sourceSessionId: sessionId, providerId: getSession(sessionId)?.provider_id }).instance,
     authorize: ({ workspacePath, sessionId }) => getSessionMemoryWorkspace(sessionId, workspacePath)
@@ -74,6 +85,7 @@ export const CODEX_BUILTIN_MCP_SERVERS: Readonly<Record<string, BuiltinMcpServer
   },
   codepilot_memory_write: {
     serverName: 'codepilot_memory_write',
+    catalogName: 'codepilot-memory',
     elicitationPolicy: 'user_approval',
     create: ({ workspacePath, sessionId }) => createMemorySearchMcpServer(workspacePath, { access: 'write', sourceSessionId: sessionId, authorizeWrite: () => canWriteSessionMemory(sessionId, workspacePath) }).instance,
     authorize: ({ workspacePath, sessionId }) => getSession(sessionId)?.mode !== 'plan' && getSessionMemoryWorkspace(sessionId, workspacePath)
@@ -81,12 +93,14 @@ export const CODEX_BUILTIN_MCP_SERVERS: Readonly<Record<string, BuiltinMcpServer
   },
   codepilot_widget: {
     serverName: 'codepilot_widget',
+    catalogName: 'codepilot-widget',
     elicitationPolicy: 'auto_accept', // static read-only guidelines text
     create: () => createWidgetMcpServer().instance,
     authorize: () => ({ ok: true }), // no file access, no workspace scope
   },
   codepilot_tasks: {
     serverName: 'codepilot_tasks',
+    catalogName: 'codepilot-notify',
     // schedule_task / cancel_task (mutating) + notify (side-effect) → the
     // model's call must be approved by the user, never auto-run.
     elicitationPolicy: 'user_approval',
@@ -116,6 +130,7 @@ export const CODEX_BUILTIN_MCP_SERVERS: Readonly<Record<string, BuiltinMcpServer
   // dashboard).
   codepilot_dashboard_read: {
     serverName: 'codepilot_dashboard_read',
+    catalogName: 'codepilot-dashboard',
     elicitationPolicy: 'auto_accept', // list / refresh — safe-read
     create: ({ workspacePath, sessionId }) =>
       createDashboardMcpServer(sessionId, workspacePath, {
@@ -125,6 +140,7 @@ export const CODEX_BUILTIN_MCP_SERVERS: Readonly<Record<string, BuiltinMcpServer
   },
   codepilot_dashboard_write: {
     serverName: 'codepilot_dashboard_write',
+    catalogName: 'codepilot-dashboard',
     elicitationPolicy: 'user_approval', // pin / update / remove — mutating
     create: ({ workspacePath, sessionId }) =>
       createDashboardMcpServer(sessionId, workspacePath, {
@@ -143,6 +159,7 @@ export const CODEX_BUILTIN_MCP_SERVERS: Readonly<Record<string, BuiltinMcpServer
   // run package installs.
   codepilot_cli_tools_read: {
     serverName: 'codepilot_cli_tools_read',
+    catalogName: 'codepilot-cli-tools',
     elicitationPolicy: 'auto_accept', // list / check_updates — safe-read
     create: () =>
       createCliToolsMcpServer({
@@ -152,6 +169,7 @@ export const CODEX_BUILTIN_MCP_SERVERS: Readonly<Record<string, BuiltinMcpServer
   },
   codepilot_cli_tools_write: {
     serverName: 'codepilot_cli_tools_write',
+    catalogName: 'codepilot-cli-tools',
     elicitationPolicy: 'user_approval', // install / add / remove / update — mutating
     create: () =>
       createCliToolsMcpServer({

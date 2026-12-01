@@ -1,36 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { buildTurnMountedExtensionsSnapshot } from '@/lib/extension-injection-matrix';
-import { getSession } from '@/lib/db';
-import type { RuntimeId } from '@/lib/runtime/runtime-id';
+import { getRecordedTurnMountedExtensions } from '@/lib/extension-injection-matrix';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const VALID_RUNTIMES = new Set<RuntimeId>(['claude_code', 'codepilot_runtime', 'codex_runtime']);
-
+/**
+ * Returns the ACTUAL extensions recorded during the latest executed turn of
+ * `sessionId`. When no turn has run yet in this session (or `sessionId` is
+ * absent), returns `{ snapshot: null, reason: 'no_turn_executed' }` — never
+ * re-computes from current config or fabricates a default runtime.
+ */
 export async function GET(request: NextRequest) {
   try {
-    const sp = request.nextUrl.searchParams;
-    const sessionId = sp.get('sessionId') || undefined;
-    const cwdParam = sp.get('cwd') || undefined;
-    const runtimeParam = sp.get('runtime') || undefined;
-
-    const session = sessionId ? getSession(sessionId) : null;
-    const workingDirectory = cwdParam || session?.working_directory || undefined;
-
-    let runtimeId: RuntimeId = 'codepilot_runtime';
-    if (runtimeParam && VALID_RUNTIMES.has(runtimeParam as RuntimeId)) {
-      runtimeId = runtimeParam as RuntimeId;
-    } else if (session?.runtime_pin && VALID_RUNTIMES.has(session.runtime_pin as RuntimeId)) {
-      runtimeId = session.runtime_pin as RuntimeId;
+    const sessionId = request.nextUrl.searchParams.get('sessionId') || undefined;
+    if (!sessionId) {
+      return NextResponse.json({ snapshot: null, reason: 'no_session' });
     }
-
-    const snapshot = buildTurnMountedExtensionsSnapshot({
-      runtimeId,
-      workingDirectory,
-      sessionId,
-    });
-    return NextResponse.json(snapshot);
+    const snapshot = getRecordedTurnMountedExtensions(sessionId);
+    if (!snapshot) {
+      return NextResponse.json({ snapshot: null, reason: 'no_turn_executed' });
+    }
+    return NextResponse.json({ snapshot });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Failed to load turn mounts' },
