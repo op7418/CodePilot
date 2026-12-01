@@ -437,16 +437,23 @@ export interface CodexCandidateDiscoveryOptions {
  * Known macOS desktop-client bundle locations, in tiebreak priority order.
  *
  * OpenAI's desktop bundle now ships as `ChatGPT.app` while older installs used
- * `Codex.app`. Check both the system-wide and per-user Applications folders so
- * a bundled CLI remains discoverable even when no shell shim exists on PATH.
+ * `Codex.app`. As of Nov 2026 (`codex-package.json` `layoutVersion: 1`), the
+ * bundled CLI moved from `Contents/Resources/codex` to
+ * `Contents/Resources/codex-cli/bin/codex`. Check both layouts across the
+ * system-wide and per-user Applications folders so a bundled CLI remains
+ * discoverable even when no shell shim exists on PATH.
  */
 export function getMacOSCodexBundleCandidates(homeDir: string = homedir()): string[] {
-  return [
-    '/Applications/ChatGPT.app/Contents/Resources/codex',
-    '/Applications/Codex.app/Contents/Resources/codex',
-    posixPath.join(homeDir, 'Applications/ChatGPT.app/Contents/Resources/codex'),
-    posixPath.join(homeDir, 'Applications/Codex.app/Contents/Resources/codex'),
+  const bundles = [
+    '/Applications/ChatGPT.app',
+    '/Applications/Codex.app',
+    posixPath.join(homeDir, 'Applications/ChatGPT.app'),
+    posixPath.join(homeDir, 'Applications/Codex.app'),
   ];
+  return bundles.flatMap((appRoot) => [
+    posixPath.join(appRoot, 'Contents/Resources/codex-cli/bin/codex'),
+    posixPath.join(appRoot, 'Contents/Resources/codex'),
+  ]);
 }
 
 /** Known standalone/user-shim locations that Electron's inherited PATH can miss. */

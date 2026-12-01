@@ -102,11 +102,15 @@ describe('findCodexBinary — discovery order (round 6)', () => {
 });
 
 describe('findCodexBinary — macOS desktop bundle discovery', () => {
-  it('covers current ChatGPT.app + legacy Codex.app in system and user Applications', () => {
+  it('covers current ChatGPT.app + legacy Codex.app (layoutVersion 1 codex-cli/bin/codex + legacy flat codex) in system and user Applications', () => {
     assert.deepEqual(getMacOSCodexBundleCandidates('/Users/tester'), [
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
       '/Applications/ChatGPT.app/Contents/Resources/codex',
+      '/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex',
       '/Applications/Codex.app/Contents/Resources/codex',
+      '/Users/tester/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
       '/Users/tester/Applications/ChatGPT.app/Contents/Resources/codex',
+      '/Users/tester/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex',
       '/Users/tester/Applications/Codex.app/Contents/Resources/codex',
     ]);
   });
