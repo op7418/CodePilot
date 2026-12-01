@@ -50,6 +50,7 @@ import {
   getClaudeSdkSkillRoots,
 } from '@/lib/skill-discovery';
 import { getExcludedCliToolsForAgent } from '@/lib/extension-state';
+import { getSetting, setSetting } from '@/lib/db';
 
 export type InjectionState = 'injected' | 'not_injected' | 'unknown';
 
@@ -90,23 +91,35 @@ export function deriveUserMcpMatrix(input: {
   enabled: boolean;
   source?: string;
   projectCwd?: string;
-  /** Optional pre-loaded loader snapshots to avoid re-reading disk in tight loops. */
+  /** Optional pre-loaded Native loader snapshot (`loadAllMcpServers()` ONLY — does not load project `.mcp.json`). */
+  nativeActiveServerNames?: ReadonlySet<string>;
+  /** Optional pre-loaded Claude Code loader snapshot (`loadAllMcpServers()` + `loadProjectMcpServers(cwd)`). */
+  claudeActiveServerNames?: ReadonlySet<string>;
+  /** Shorthand test/caller snapshot applied to both loaders when separate sets are not provided. */
   activeServerNames?: ReadonlySet<string>;
   disabledServerNames?: ReadonlySet<string>;
 }): RuntimeInjectionMatrix {
-  const activeNames = input.activeServerNames ?? (() => {
-    const globalActive = loadAllMcpServers() ?? {};
-    const projectActive = input.projectCwd ? (loadProjectMcpServers(input.projectCwd) ?? {}) : {};
-    return new Set([...Object.keys(globalActive), ...Object.keys(projectActive)]);
-  })();
+  const nativeActiveNames = input.nativeActiveServerNames
+    ?? input.activeServerNames
+    ?? new Set(Object.keys(loadAllMcpServers() ?? {}));
+  const claudeActiveNames = input.claudeActiveServerNames
+    ?? input.activeServerNames
+    ?? (() => {
+      const globalActive = loadAllMcpServers() ?? {};
+      const projectActive = input.projectCwd ? (loadProjectMcpServers(input.projectCwd) ?? {}) : {};
+      return new Set([...Object.keys(globalActive), ...Object.keys(projectActive)]);
+    })();
   const disabledNames = input.disabledServerNames
     ?? new Set(loadDisabledMcpServerNames(input.projectCwd));
 
   const isDisabled = !input.enabled || disabledNames.has(input.name);
-  // Strictly check the real loader result — never fall back to `|| input.enabled`.
-  const loadedByNative = !isDisabled && activeNames.has(input.name);
-  const loadedByClaude = !isDisabled && activeNames.has(input.name);
-  const loadedByCodex = !isDisabled && CODEX_INJECTS_USER_CLAUDE_MCP && activeNames.has(input.name);
+  // Strictly check each runtime's ACTUAL loader result:
+  // - CodePilot Native (`api/chat/route.ts`) calls `loadAllMcpServers()` only (global config, NOT project `.mcp.json`).
+  // - Claude Code loads both global config and project `.mcp.json` (minus `deniedMcpServers`).
+  // - Codex does not load user Claude MCPs (`CODEX_INJECTS_USER_CLAUDE_MCP`).
+  const loadedByNative = !isDisabled && nativeActiveNames.has(input.name);
+  const loadedByClaude = !isDisabled && claudeActiveNames.has(input.name);
+  const loadedByCodex = !isDisabled && CODEX_INJECTS_USER_CLAUDE_MCP && nativeActiveNames.has(input.name);
 
   return {
     claude_code: loadedByClaude
@@ -142,10 +155,14 @@ export function deriveUserMcpMatrix(input: {
           state: 'not_injected',
           reasonZh: isDisabled
             ? '已在 CodePilot 中停用'
-            : '未出现在 loadAllMcpServers() 加载结果中',
+            : input.source === 'project'
+              ? 'CodePilot 运行时目前仅加载全局 MCP 配置，不加载项目 .mcp.json'
+              : '未出现在 loadAllMcpServers() 加载结果中',
           reasonEn: isDisabled
             ? 'Disabled in CodePilot'
-            : 'Not present in loadAllMcpServers() result',
+            : input.source === 'project'
+              ? 'CodePilot Runtime loads global MCP config only; project .mcp.json is not loaded'
+              : 'Not present in loadAllMcpServers() result',
         },
     codex_runtime: loadedByCodex
       ? {
@@ -456,7 +473,9 @@ export interface TurnMountedExtensionsSnapshot {
 }
 
 const MAX_RECORDED_SESSIONS = 200;
+const MAX_PERSISTED_SESSIONS = 50;
 const GLOBAL_TURN_MOUNTS_KEY = '__codepilot_turn_mounts_v1__';
+const DB_TURN_MOUNTS_SETTING_KEY = 'turn_mounts_recent_v1';
 
 function getTurnMountsStore(): Map<string, TurnMountedExtensionsSnapshot> {
   const g = globalThis as Record<string, unknown>;
@@ -464,6 +483,30 @@ function getTurnMountsStore(): Map<string, TurnMountedExtensionsSnapshot> {
     g[GLOBAL_TURN_MOUNTS_KEY] = new Map<string, TurnMountedExtensionsSnapshot>();
   }
   return g[GLOBAL_TURN_MOUNTS_KEY] as Map<string, TurnMountedExtensionsSnapshot>;
+}
+
+function readPersistedTurnMounts(): Record<string, TurnMountedExtensionsSnapshot> {
+  try {
+    const raw = getSetting(DB_TURN_MOUNTS_SETTING_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, TurnMountedExtensionsSnapshot>;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedTurnMounts(map: Record<string, TurnMountedExtensionsSnapshot>): void {
+  try {
+    // Keep only the most recent MAX_PERSISTED_SESSIONS entries by recordedAt
+    const entries = Object.entries(map)
+      .sort((a, b) => (b[1]?.recordedAt ?? 0) - (a[1]?.recordedAt ?? 0))
+      .slice(0, MAX_PERSISTED_SESSIONS);
+    setSetting(DB_TURN_MOUNTS_SETTING_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Best-effort persistence — never block execution
+  }
 }
 
 function finalizeTurnSnapshot(
@@ -523,21 +566,49 @@ export function recordTurnMountedExtensions(
     if (oldest !== undefined) store.delete(oldest);
     else break;
   }
+  // Persist to SQLite settings so recently executed sessions keep their real
+  // turn mounts across app restarts (zero schema migration required).
+  const persisted = readPersistedTurnMounts();
+  persisted[sessionId] = snapshot;
+  writePersistedTurnMounts(persisted);
 }
 
 export function getRecordedTurnMountedExtensions(
   sessionId: string | undefined | null,
 ): TurnMountedExtensionsSnapshot | null {
   if (!sessionId) return null;
-  return getTurnMountsStore().get(sessionId) ?? null;
+  const store = getTurnMountsStore();
+  const cached = store.get(sessionId);
+  if (cached) return cached;
+  // Cold cache after app restart — hydrate from SQLite settings if recorded.
+  const persisted = readPersistedTurnMounts();
+  const saved = persisted[sessionId] ?? null;
+  if (saved) {
+    store.set(sessionId, saved);
+  }
+  return saved;
 }
 
-export function clearRecordedTurnMountedExtensions(sessionId?: string): void {
+export function clearRecordedTurnMountedExtensions(
+  sessionId?: string,
+  options?: { memoryOnly?: boolean },
+): void {
   const store = getTurnMountsStore();
   if (sessionId) {
     store.delete(sessionId);
   } else {
     store.clear();
+  }
+  if (!options?.memoryOnly) {
+    if (sessionId) {
+      const persisted = readPersistedTurnMounts();
+      if (sessionId in persisted) {
+        delete persisted[sessionId];
+        writePersistedTurnMounts(persisted);
+      }
+    } else {
+      writePersistedTurnMounts({});
+    }
   }
 }
 

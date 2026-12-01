@@ -33,6 +33,7 @@ interface UsageStatsResponse {
   summary: {
     total_input_tokens: number;
     total_output_tokens: number;
+    total_non_cached_input_tokens?: number;
     total_all_tokens?: number;
     total_sessions: number;
     usage_turns: number;
@@ -373,7 +374,7 @@ export function UsageStatsSection() {
           sub={
             summary
               ? [
-                  `${t('usage.input')} ${formatTokens(summary.total_input_tokens)}`,
+                  `${t('usage.input')} ${formatTokens(summary.total_non_cached_input_tokens ?? summary.total_input_tokens)}`,
                   `${t('usage.output')} ${formatTokens(summary.total_output_tokens)}`,
                   ...(totalCacheTokens !== null && totalCacheTokens > 0
                     ? [`${t('usage.cacheTokens')} ${formatTokens(totalCacheTokens)}`]

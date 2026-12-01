@@ -303,8 +303,8 @@ Provider 或模型切换后，descriptor 必须从同一 runtime-filtered group 
 
 ## 2026-12-01：助理固定自研运行时与 Harness 账号边界
 
-- `env`（Claude Code 登录态/CLI 环境）只属于 `claude_code` 运行时，`/api/providers/models`、`validateRuntimeRoute` 与 `resolveAutomaticSessionRoute` 均不得将其暴露给 `codepilot_runtime` 或 `codex_runtime`。
-- 助理场景（`user_onboarding`、`user_checkin`、`assistant_heartbeat`）固定解析到 `codepilot_runtime`，只接受自研运行时可执行的 DB 服务商与已认证的 managed virtual Provider（`openai-oauth`、`xai-oauth`），解析失败抛出 `AutomaticSessionRouteError('NO_CODEPILOT_PROVIDER')`，不回退其他运行时。回归：`assistant-runtime-boundary.test.ts`。
+- `env`（如 `ANTHROPIC_API_KEY`）在普通 `codepilot_runtime` 与 `claude_code` 对话中保持可用，`/api/providers/models` 与 `validateRuntimeRoute` 仅禁止 `env` 进入 `codex_runtime`；**仅在助理场景**（`user_onboarding`、`user_checkin`、`assistant_heartbeat`、`resolveAutomaticSessionRoute`、`inspectAssistantRuntimeRoute` 及助理模型选择器）中必须排除 `env` 和 `codex_account`。
+- 助理场景固定解析到 `codepilot_runtime`，只接受自研运行时可执行的 DB 服务商与已认证的 managed virtual Provider（`openai-oauth`、`xai-oauth`），解析失败抛出 `AutomaticSessionRouteError('NO_CODEPILOT_PROVIDER')`，不回退其他运行时。回归：`assistant-runtime-boundary.test.ts`。
 
 ## 2026-12-01：额度与限流展示
 

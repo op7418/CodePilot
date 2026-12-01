@@ -75,6 +75,22 @@ describe('Phase 4 — Extension management, injection matrix, latency & turn mou
     assert.equal(unloadedMatrix.claude_code.state, 'not_injected');
     assert.equal(unloadedMatrix.codepilot_runtime.state, 'not_injected');
 
+    // Counterexample: project-only `.mcp.json` server is loaded by Claude Code
+    // (claudeActiveServerNames) but NOT by CodePilot Native (`loadAllMcpServers()`
+    // only in api/chat/route.ts), so CodePilot must report not_injected.
+    const projectOnlyMatrix = deriveUserMcpMatrix({
+      name: 'proj-only',
+      enabled: true,
+      source: 'project',
+      nativeActiveServerNames: new Set(['github']),
+      claudeActiveServerNames: new Set(['github', 'proj-only']),
+      disabledServerNames: new Set(),
+    });
+    assert.equal(projectOnlyMatrix.claude_code.state, 'injected');
+    assert.equal(projectOnlyMatrix.codepilot_runtime.state, 'not_injected');
+    assert.match(projectOnlyMatrix.codepilot_runtime.reasonZh, /项目 \.mcp\.json/);
+    assert.equal(projectOnlyMatrix.codex_runtime.state, 'not_injected');
+
     const disabledMatrix = deriveUserMcpMatrix({
       name: 'github',
       enabled: false,
@@ -296,6 +312,16 @@ describe('Phase 4 — Extension management, injection matrix, latency & turn mou
       ['codepilot_memory', 'codepilot_tasks'],
     );
     assert.ok(codexSnap.mcps.every((m) => m.estimatedTokens === null));
+
+    // 4. Persisted to SQLite settings so cold restart (memory clear) still restores real turn mounts
+    clearRecordedTurnMountedExtensions(undefined, { memoryOnly: true });
+    const hydrated = getRecordedTurnMountedExtensions('sess-codex');
+    assert.ok(hydrated);
+    assert.equal(hydrated.runtimeId, 'codex_runtime');
+    assert.deepEqual(
+      hydrated.mcps.map((m) => m.name).sort(),
+      ['codepilot_memory', 'codepilot_tasks'],
+    );
   });
 
   it('localizes MCP status pills and guards disabled MCPs against stale live status', () => {

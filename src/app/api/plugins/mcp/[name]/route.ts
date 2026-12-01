@@ -4,6 +4,7 @@ import path from 'path';
 import os from 'os';
 import type { MCPServerConfig, ErrorResponse, SuccessResponse } from '@/types';
 import { invalidateMcpCache } from '@/lib/mcp-loader';
+import { disconnectServer } from '@/lib/mcp-connection-manager';
 
 function getSettingsPath(): string {
   return path.join(os.homedir(), '.claude', 'settings.json');
@@ -69,6 +70,7 @@ export async function DELETE(
     }
 
     invalidateMcpCache();
+    await disconnectServer(serverName).catch(() => {});
     return NextResponse.json({ success: true });
   } catch (error) {
     return NextResponse.json(

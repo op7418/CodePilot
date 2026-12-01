@@ -113,9 +113,14 @@ describe('Phase 3 — Usage stats runtime filter, model grouping & token-only UI
     const codex = getTokenUsageStats(7, undefined, { runtime: 'codex_runtime' });
     assert.equal(codex.summary.total_sessions, 1);
     assert.equal(codex.summary.total_input_tokens, 1000);
+    assert.equal(codex.summary.total_non_cached_input_tokens, 300);
     assert.equal(codex.summary.cache_read_tokens, 700);
     assert.equal(codex.summary.cache_creation_tokens, null);
     assert.equal(codex.summary.uncached_input_tokens, 300);
+    assert.equal(
+      codex.summary.total_non_cached_input_tokens + codex.summary.total_output_tokens + (codex.summary.cache_read_tokens ?? 0),
+      codex.summary.total_all_tokens,
+    );
     assert.equal(codex.daily[0]?.uncached_input_tokens, 300);
 
     const unknown = getTokenUsageStats(7, undefined, { runtime: 'unknown' });

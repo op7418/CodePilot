@@ -345,8 +345,9 @@ function NewChatPageInner() {
   // aren't dragged back. The unmount cleanup below deactivates the guard and
   // aborts the in-flight send controller.
   const navGuardRef = useRef<FirstTurnNavGuard | null>(null);
+  // eslint-disable-next-line react-hooks/refs -- synchronous lazy initialization before first render
+  if (!navGuardRef.current) navGuardRef.current = createFirstTurnNavGuard();
   useEffect(() => {
-    if (!navGuardRef.current) navGuardRef.current = createFirstTurnNavGuard();
     const guard = navGuardRef.current;
     // Re-arm on (re)mount so StrictMode's mount→unmount→remount (whose
     // cleanup deactivates the guard) doesn't leave it permanently dead.

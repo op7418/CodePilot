@@ -33,7 +33,7 @@
 | 1 | `GET /api/plugins/mcp/status?sessionId=xxx` 自动从 `getSession(sessionId).provider_id` 解析 `providerId`；`provider_id` 为空回退 `'env'` | `src/app/api/plugins/mcp/status/route.ts` |
 | 2 | Native Runtime 连接池按配置稳定序列化比较；配置变了先断再连，未变不重连；失败后 60 秒冷却（`MCP_FAILED_RETRY_COOLDOWN_MS`），用户主动 `connectServer`/`reconnectServer` 不受冷却 | `src/lib/mcp-connection-manager.ts` |
 | 3 | `connectServer` 失败时必须关闭已创建的 transport 防子进程泄漏；重连同名 server 先关闭旧 client | `src/lib/mcp-connection-manager.ts` |
-| 4 | 停用外部 MCP 必须在 `codepilot_runtime`（`loadAllMcpServers` 跳过 `enabled===false`）与 `claude_code`（`claude-client.ts` 将 `loadDisabledMcpServerNames` 传入 `queryOptions.settings.deniedMcpServers` + `disabledMcpjsonServers`）同时生效；`codex_runtime` 不加载用户 MCP | `src/lib/mcp-loader.ts`、`src/lib/claude-client.ts` |
+| 4 | 停用外部 MCP 必须在 `codepilot_runtime`（`loadAllMcpServers` 跳过 `enabled===false`，且 `PUT`/`DELETE` 立即调用 `disconnectServer` 断开连接池旧连接）与 `claude_code`（`claude-client.ts` 将 `loadDisabledMcpServerNames` 传入 `queryOptions.settings.deniedMcpServers` + `disabledMcpjsonServers`）同时生效；项目 `.mcp.json` 仅由 Claude Code 加载、不进入 `codepilot_runtime`；`codex_runtime` 不加载用户 MCP | `src/lib/mcp-loader.ts`、`src/app/api/plugins/mcp/route.ts`、`src/lib/claude-client.ts` |
 | 5 | 注入矩阵必须从各运行时真实加载函数与注册表推导（`loadAllMcpServers` / `loadDisabledMcpServerNames` / `CODEX_BUILTIN_MCP_SERVERS` / `discoverSkills` / `getExcludedCliToolsForAgent`），严禁维护手工静态对照表 | `src/lib/extension-injection-matrix.ts` |
 | 6 | 停用 Skill 与移除 CLI 工具**绝不**移动、改名、删除用户磁盘文件，也不替用户执行系统卸载命令；无法在某个运行时受控时必须在矩阵格显式声明「此运行时不受开关控制」 | `src/lib/extension-state.ts`、`src/lib/extension-injection-matrix.ts` |
 | 7 | 只读扩展（插件 Skill、SDK 内置 Skill、项目 `.mcp.json`、内置 MCP）的删除操作必须保留在菜单中并置灰附带原因，不得静默隐藏或点击后返回 404 | `src/lib/skills-editability.ts`、`ExtensionCardMenu` |
