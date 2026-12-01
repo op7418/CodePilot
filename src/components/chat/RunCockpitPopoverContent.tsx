@@ -23,9 +23,10 @@
  * Locked in by `src/__tests__/unit/chat-static-graph.test.ts`.
  */
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslation } from "@/hooks/useTranslation";
+import { usePanel } from "@/hooks/usePanel";
 import type { TranslationKey } from "@/i18n";
 import type { SessionPermissionProfile } from "@/lib/permission/profile";
 import { useClaudeStatus } from "@/hooks/useClaudeStatus";
@@ -46,6 +47,20 @@ interface RunStatusIssue {
   message: string;
   actionLabel?: string;
   onAction?: () => void;
+}
+
+interface TurnMountsDto {
+  runtimeId: "claude_code" | "codepilot_runtime" | "codex_runtime";
+  mcps: Array<{ name: string; toolCount: number | null; estimatedTokens: number | null }>;
+  skills: Array<{ name: string; estimatedTokens: number }>;
+  totalEstimatedTokens: number;
+}
+
+function formatCompactEstTokens(tokens: number): string {
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return String(tokens);
 }
 
 type Severity = "ok" | "warn" | "error";
@@ -96,6 +111,8 @@ export function RunCockpitPopoverContent({
   const { t } = useTranslation();
   const state = useOverviewData();
   const { status: claudeStatus } = useClaudeStatus();
+  const { sessionId: panelSessionId, workingDirectory: panelWorkingDirectory } = usePanel();
+  const [turnMounts, setTurnMounts] = useState<TurnMountsDto | null>(null);
   // Settings is route-level split — cross-section CTAs router.push the
   // route path so the navigation actually switches pages.
   const router = useRouter();
@@ -120,13 +137,37 @@ export function RunCockpitPopoverContent({
   const sessionPinnedAgentRuntime: AgentRuntime | null =
     sessionRuntimePin === "claude_code"
       ? "claude-code-sdk"
-      : sessionRuntimePin === "codepilot_runtime"
-        ? "native"
-        : null;
+      : sessionRuntimePin === "codex_runtime"
+        ? "codex_runtime"
+        : sessionRuntimePin === "codepilot_runtime"
+          ? "native"
+          : null;
   const effectiveRuntime: AgentRuntime = isNonAnthropicProvider
     ? "native"
     : sessionPinnedAgentRuntime ?? settingRuntime;
-  void effectiveRuntime;
+
+  const effectiveRuntimeId: "claude_code" | "codepilot_runtime" | "codex_runtime" =
+    effectiveRuntime === "claude-code-sdk"
+      ? "claude_code"
+      : effectiveRuntime === "codex_runtime"
+        ? "codex_runtime"
+        : "codepilot_runtime";
+
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams({ runtime: effectiveRuntimeId });
+    if (panelSessionId) params.set("sessionId", panelSessionId);
+    if (panelWorkingDirectory) params.set("cwd", panelWorkingDirectory);
+    fetch(`/api/plugins/turn-mounts?${params.toString()}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: TurnMountsDto | null) => {
+        if (active && data) setTurnMounts(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [effectiveRuntimeId, panelSessionId, panelWorkingDirectory]);
   // Global SDK→native fallback notice: only meaningful when this session
   // follows the global runtime. Suppressed under explicit pin.
   const runtimeFallback =
@@ -293,6 +334,86 @@ export function RunCockpitPopoverContent({
     </div>
   );
 
+  const turnMountsBlock = turnMounts ? (() => {
+    const visibleMcps = turnMounts.mcps.slice(0, 3);
+    const extraMcpCount = Math.max(0, turnMounts.mcps.length - visibleMcps.length);
+    const visibleSkills = turnMounts.skills.slice(0, 3);
+    const extraSkillCount = Math.max(0, turnMounts.skills.length - visibleSkills.length);
+    const hasMounts = turnMounts.mcps.length > 0 || turnMounts.skills.length > 0;
+    return (
+      <div className="flex flex-col gap-1.5 text-xs" data-testid="turn-mounts-section">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="font-medium text-foreground">
+            {t("runStatus.turnMountsTitle" as TranslationKey)}
+          </span>
+          {turnMounts.totalEstimatedTokens > 0 && (
+            <span className="text-[11px] font-mono text-muted-foreground">
+              {t("runStatus.turnMountsEstTotal" as TranslationKey, {
+                tokens: formatCompactEstTokens(turnMounts.totalEstimatedTokens),
+              })}
+            </span>
+          )}
+        </div>
+        {!hasMounts ? (
+          <p className="text-[11px] text-muted-foreground">
+            {t("runStatus.turnMountsEmpty" as TranslationKey)}
+          </p>
+        ) : (
+          <div className="space-y-1 text-[11px] text-muted-foreground">
+            {turnMounts.mcps.length > 0 && (
+              <div className="flex items-baseline gap-2">
+                <span className="shrink-0 w-9 font-medium text-foreground/75">MCP</span>
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                  {visibleMcps.map((m) => (
+                    <span key={m.name} className="font-mono text-foreground/85">
+                      {m.name}
+                      {m.toolCount !== null ? ` (${m.toolCount})` : ""}
+                      {m.estimatedTokens !== null && m.estimatedTokens > 0
+                        ? ` ${formatCompactEstTokens(m.estimatedTokens)}`
+                        : ""}
+                    </span>
+                  ))}
+                  {extraMcpCount > 0 && (
+                    <span>
+                      {t("runStatus.turnMountsMore" as TranslationKey, { count: extraMcpCount })}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+            {turnMounts.skills.length > 0 && (
+              <div className="flex items-baseline gap-2">
+                <span className="shrink-0 w-9 font-medium text-foreground/75">Skill</span>
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                  {visibleSkills.map((s) => (
+                    <span key={s.name} className="font-mono text-foreground/85">
+                      {s.name} {formatCompactEstTokens(s.estimatedTokens)}
+                    </span>
+                  ))}
+                  {extraSkillCount > 0 && (
+                    <span>
+                      {t("runStatus.turnMountsMore" as TranslationKey, { count: extraSkillCount })}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="pt-0.5">
+          <button
+            type="button"
+            onClick={() => router.push("/plugins")}
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+          >
+            {t("runStatus.manageExtensions" as TranslationKey)}
+            <CodePilotIcon name="external" size={10} aria-hidden />
+          </button>
+        </div>
+      </div>
+    );
+  })() : null;
+
   const issuesBlock =
     issues.length > 0 ? (
       <div className="flex flex-col gap-2">
@@ -373,6 +494,12 @@ export function RunCockpitPopoverContent({
         </div>
         <div className="-mx-3 my-2 border-t border-border" />
         <div className="space-y-3">
+          {turnMountsBlock && (
+            <>
+              {turnMountsBlock}
+              <div className="-mx-3 border-t border-border/60" />
+            </>
+          )}
           {auxRows}
           {issuesBlock}
           <ContextContentFooter className="!p-0 bg-transparent" />
@@ -417,6 +544,12 @@ export function RunCockpitPopoverContent({
         </>
       )}
       <div className="space-y-3">
+        {turnMountsBlock && (
+          <>
+            {turnMountsBlock}
+            <div className="-mx-3 border-t border-border/60" />
+          </>
+        )}
         {auxRows}
         {issuesBlock}
       </div>

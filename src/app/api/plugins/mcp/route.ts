@@ -2,7 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { invalidateMcpCache } from '@/lib/mcp-loader';
+import { invalidateMcpCache, loadAllMcpServers, loadDisabledMcpServerNames } from '@/lib/mcp-loader';
+import { getMcpConnectionMetrics } from '@/lib/mcp-connection-manager';
+import { getRecentExtensionInvocations } from '@/lib/extension-state';
+import {
+  deriveBuiltinMcpMatrix,
+  deriveUserMcpMatrix,
+  type RuntimeInjectionMatrix,
+} from '@/lib/extension-injection-matrix';
+import { BUILTIN_MCP_CATALOG } from '@/lib/builtin-mcp-catalog';
 import type {
   MCPServerConfig,
   MCPConfigResponse,
@@ -74,7 +82,35 @@ export async function GET(): Promise<NextResponse<MCPConfigResponse | ErrorRespo
       }
     }
 
-    return NextResponse.json({ mcpServers });
+    const activeNames = new Set(Object.keys(loadAllMcpServers() ?? {}));
+    const disabledNames = new Set(loadDisabledMcpServerNames());
+    const matrices: Record<string, RuntimeInjectionMatrix> = {};
+    for (const [name, server] of Object.entries(mcpServers)) {
+      matrices[name] = deriveUserMcpMatrix({
+        name,
+        enabled: server.enabled !== false,
+        source: server._source,
+        activeServerNames: activeNames,
+        disabledServerNames: disabledNames,
+      });
+    }
+
+    const builtinMatrices: Record<string, RuntimeInjectionMatrix> = {};
+    for (const entry of BUILTIN_MCP_CATALOG) {
+      builtinMatrices[entry.name] = deriveBuiltinMcpMatrix(entry);
+    }
+
+    const nativeMetrics = getMcpConnectionMetrics();
+    const recent = getRecentExtensionInvocations(20);
+
+    return NextResponse.json({
+      mcpServers,
+      matrices,
+      builtinMatrices,
+      nativeMetrics,
+      recentCallsByServer: recent.mcpByServer,
+      recentTurnsSampled: recent.turnsSampled,
+    });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Failed to read MCP config' },

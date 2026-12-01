@@ -8,6 +8,14 @@ import {
   deriveSkillEditability,
   type SkillReadOnlyReason,
 } from "@/lib/skills-editability";
+import {
+  getDisabledSkills,
+  getRecentExtensionInvocations,
+} from "@/lib/extension-state";
+import {
+  deriveSkillMatrix,
+  estimateSkillDescriptionTokens,
+} from "@/lib/extension-injection-matrix";
 
 interface SkillFile {
   name: string;
@@ -435,15 +443,33 @@ export async function GET(request: NextRequest) {
       // SDK capabilities not available, skip
     }
 
-    // Phase 2D.1 (2026-04-30): annotate every skill with editability
-    // semantics so the UI doesn't have to re-derive path / permission
-    // logic. The reason field is what the manager renders as a tooltip.
-    const annotated = all.map((skill) => ({
-      ...skill,
-      ...deriveSkillEditability(skill, cwd),
-    }));
+    // Phase 2D.1 + Phase 4: annotate every skill with editability, enable state,
+    // runtime injection matrix (derived from real loaders), estimated description
+    // tokens, and recent invocation counts.
+    const disabledSkills = getDisabledSkills();
+    const recent = getRecentExtensionInvocations(20);
+    const annotated = all.map((skill) => {
+      const enabled = !disabledSkills.has(skill.name.trim().toLowerCase());
+      const recentCalls = recent.skillByName[skill.name.trim().toLowerCase()] ?? 0;
+      return {
+        ...skill,
+        ...deriveSkillEditability(skill, cwd),
+        enabled,
+        estimatedTokens: estimateSkillDescriptionTokens(skill.name, skill.description),
+        recentCalls,
+        matrix: deriveSkillMatrix({
+          name: skill.name,
+          source: skill.source,
+          installedSource: skill.installedSource,
+          enabled,
+        }),
+      };
+    });
 
-    return NextResponse.json({ skills: annotated });
+    return NextResponse.json({
+      skills: annotated,
+      recentTurnsSampled: recent.turnsSampled,
+    });
   } catch (error) {
     console.error('[skills] Error:', error);
     return NextResponse.json(

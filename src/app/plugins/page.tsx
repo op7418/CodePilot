@@ -52,6 +52,14 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { ExtensionRuntimeFilter } from "@/components/plugins/ExtensionRuntimeRow";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -151,6 +159,7 @@ export default function ExtensionsPage() {
   const [createSkillOpen, setCreateSkillOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
   const [jsonConfigOpen, setJsonConfigOpen] = useState(false);
+  const [runtimeFilter, setRuntimeFilter] = useState<ExtensionRuntimeFilter>("all");
 
   const handleCreateSkill = async (
     name: string,
@@ -178,54 +187,85 @@ export default function ExtensionsPage() {
           cwd={cwd}
           sessionId={activeSessionId}
           search={search}
+          runtimeFilter={runtimeFilter}
           onCreateSkill={() => setCreateSkillOpen(true)}
           onCountsChange={handleSkillsCounts}
         />
       );
     }
     if (filter === "mcp") {
-      return <McpManager ref={mcpRef} variant="embedded" onCountChange={setMcpCount} search={search} />;
+      return (
+        <McpManager
+          ref={mcpRef}
+          variant="embedded"
+          onCountChange={setMcpCount}
+          search={search}
+          runtimeFilter={runtimeFilter}
+        />
+      );
     }
-    return <CliToolsManager ref={cliRef} variant="embedded" onCountChange={setCliCount} search={search} />;
-    // handleSkillsCounts identity changes per render, but it only flows
-    // into a child useEffect that re-fires harmlessly. Keeping it out of
-    // deps would cause stale closure on setSkillsCount. (deps are complete now —
-    // no suppression needed.)
-  }, [filter, cwd, activeSessionId, search]);
+    return (
+      <CliToolsManager
+        ref={cliRef}
+        variant="embedded"
+        onCountChange={setCliCount}
+        search={search}
+        runtimeFilter={runtimeFilter}
+      />
+    );
+  }, [filter, cwd, activeSessionId, search, runtimeFilter]);
 
   return (
     <div className="flex h-full flex-col">
-      {/* Two-layer header: Row 1 = Tabs only; Row 2 = current tab's
-          action bar (search + primary actions). No global title /
-          description / Create dropdown — this is a Settings inner page,
-          and tabs already say what's here. No bottom divider — the
-          gap to the body grid is enough visual separation. */}
+      {/* Two-layer header: Row 1 = Tabs + Runtime filter; Row 2 = current tab's
+          action bar (search + primary actions). */}
       <header className="shrink-0 px-6 pt-4 pb-3 space-y-3">
-        {/* Row 1 — shadcn <Tabs>/<TabsList>/<TabsTrigger>. We don't use
-            <TabsContent> because the body is rendered separately based
-            on `filter` (refs / count callbacks need to live outside the
-            tabs context); the Root + List + Triggers give us the
-            project-standard pill shape (rounded-full, h-9, size-4
-            icons, data-state active styling) without one-off radii. */}
-        <Tabs value={filter} onValueChange={(v) => setFilter(v as PluginFilter)}>
-          <TabsList>
-            {PLUGIN_FILTERS.map((key) => {
-              const meta = FILTER_META[key];
-              const count = filterCounts[key];
-              return (
-                <TabsTrigger key={key} value={key}>
-                  <CodePilotIcon name={meta.icon} size="md" className="text-inherit" aria-hidden />
-                  {t(meta.labelKey)}
-                  {typeof count === "number" && (
-                    <span className="tabular-nums text-xs text-muted-foreground">
-                      {count}
-                    </span>
-                  )}
-                </TabsTrigger>
-              );
-            })}
-          </TabsList>
-        </Tabs>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Tabs value={filter} onValueChange={(v) => setFilter(v as PluginFilter)}>
+            <TabsList>
+              {PLUGIN_FILTERS.map((key) => {
+                const meta = FILTER_META[key];
+                const count = filterCounts[key];
+                return (
+                  <TabsTrigger key={key} value={key}>
+                    <CodePilotIcon name={meta.icon} size="md" className="text-inherit" aria-hidden />
+                    {t(meta.labelKey)}
+                    {typeof count === "number" && (
+                      <span className="tabular-nums text-xs text-muted-foreground">
+                        {count}
+                      </span>
+                    )}
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
+          </Tabs>
+
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span>{t("plugins.runtimeFilterPrefix" as TranslationKey)}</span>
+            <Select
+              value={runtimeFilter}
+              onValueChange={(v) => setRuntimeFilter(v as ExtensionRuntimeFilter)}
+            >
+              <SelectTrigger
+                size="sm"
+                className="h-8 min-w-[128px] text-xs text-foreground"
+                data-testid="plugins-runtime-filter"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                <SelectItem value="all">{t("plugins.runtime.all" as TranslationKey)}</SelectItem>
+                <SelectItem value="claude_code">{t("plugins.runtime.claudeCode" as TranslationKey)}</SelectItem>
+                <SelectItem value="codepilot_runtime">{t("plugins.runtime.codepilot" as TranslationKey)}</SelectItem>
+                <SelectItem value="codex_runtime">{t("plugins.runtime.codex" as TranslationKey)}</SelectItem>
+              </SelectContent>
+            </Select>
+            {t("plugins.runtimeFilterSuffix" as TranslationKey) && (
+              <span>{t("plugins.runtimeFilterSuffix" as TranslationKey)}</span>
+            )}
+          </div>
+        </div>
 
         {/* Row 2 — Current tab's action bar. Search on the left, primary
             actions on the right. Wraps onto its own line at narrow

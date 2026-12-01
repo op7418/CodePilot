@@ -1,78 +1,64 @@
 "use client";
 
-/**
- * Skills manager — embeddable into the ExtensionsPage.
- *
- * Phase 2D.4 P2 (2026-05-01) restructure: this component no longer owns
- * its own page chrome (title / description / segmented control / search
- * box / Create button). The unified `/plugins` shell renders all of
- * those and pushes data in via props. SkillsManager focuses purely on
- * grouped card rendering + detail dialog + delete.
- *
- * - Each source group (global / project / installed / plugin / sdk)
- *   renders as a heading + count, followed by a 2-col card grid.
- * - Cards use the canonical Settings chrome from `docs/design.md`
- *   (`rounded-lg bg-card border border-border/50 p-5`, no shadow).
- * - Click → `<SkillDetailDialog>` shows description + read-only
- *   markdown body + Delete (when editable).
- *
- * Marketplace browsing was moved out of this component into a dialog
- * triggered from the ExtensionsPage Create dropdown — keeping the body
- * a single grid surface instead of a nested tab-in-tab layout.
- */
-
 import { useState, useEffect, useCallback, useImperativeHandle, forwardRef } from "react";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Plus, SpinnerGap, Lock } from "@/components/ui/icon";
 import { CodePilotIcon } from "@/components/ui/semantic-icon";
+import {
+  ExtensionCardMenu,
+  ExtensionRuntimeMatrixRow,
+  formatCompactEstTokens,
+  matchesExtensionRuntimeFilter,
+  type ExtensionRuntimeFilter,
+} from "@/components/plugins/ExtensionRuntimeRow";
 import { SkillDetailDialog } from "./SkillDetailDialog";
 import { useTranslation } from "@/hooks/useTranslation";
+import { showToast } from "@/hooks/useToast";
 import type { TranslationKey } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { SkillItem, SkillSource } from "./SkillListItem";
 
 interface SkillsManagerProps {
-  /**
-   * Active workspace directory used to scan project-level skills and to
-   * compute editability. ExtensionsPage resolves this from PanelContext
-   * (or the recent-session fallback) and passes it down.
-   */
   cwd?: string;
-  /**
-   * Active chat session id, used to resolve providerId for the SDK
-   * commands cache. Falls back to 'env' on the server when omitted.
-   */
   sessionId?: string;
-  /**
-   * Free-text filter from the parent's search input. Empty string =
-   * show everything.
-   */
   search?: string;
-  /**
-   * Notification when the parent should re-render anything that depends
-   * on group counts (e.g. the global filter pill labels). Optional.
-   */
+  runtimeFilter?: ExtensionRuntimeFilter;
   onCountsChange?: (counts: Record<SkillSource, number>) => void;
-  /**
-   * Optional handler for the "create new skill" action. When omitted
-   * the empty-state still falls back to a no-op.
-   */
   onCreateSkill?: () => void;
 }
 
-/** Imperative API the parent uses to refresh the list after an external
- *  action (CreateSkillDialog success, Marketplace install). */
 export interface SkillsManagerHandle {
   refresh: () => Promise<void>;
 }
 
+function getSkillReadOnlyReasonKey(reason: SkillItem["readOnlyReason"]): TranslationKey | null {
+  if (reason === "sdk") return "skills.readOnlyReason.sdk";
+  if (reason === "plugin") return "skills.readOnlyReason.plugin";
+  if (reason === "file_not_writable") return "skills.readOnlyReason.fileNotWritable";
+  if (reason === "out_of_cwd") return "skills.readOnlyReason.outOfCwd";
+  return null;
+}
+
 export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>(function SkillsManager(
-  { cwd, sessionId, search = "", onCountsChange, onCreateSkill },
+  { cwd, sessionId, search = "", runtimeFilter = "all", onCountsChange, onCreateSkill },
   ref,
 ) {
   const { t } = useTranslation();
   const [skills, setSkills] = useState<SkillItem[]>([]);
+  const [recentTurnsSampled, setRecentTurnsSampled] = useState(20);
   const [openSkill, setOpenSkill] = useState<SkillItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SkillItem | null>(null);
   const [loading, setLoading] = useState(true);
 
   const fetchSkills = useCallback(async () => {
@@ -85,6 +71,9 @@ export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>
       if (res.ok) {
         const data = await res.json();
         setSkills(data.skills || []);
+        if (typeof data.recentTurnsSampled === "number") {
+          setRecentTurnsSampled(data.recentTurnsSampled);
+        }
       }
     } catch {
       // ignore
@@ -94,8 +83,28 @@ export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>
   }, [cwd, sessionId]);
 
   useEffect(() => {
-    fetchSkills();
-  }, [fetchSkills]);
+    let active = true;
+    const params = new URLSearchParams();
+    if (cwd) params.set("cwd", cwd);
+    if (sessionId) params.set("sessionId", sessionId);
+    const qs = params.toString();
+    fetch(`/api/skills${qs ? `?${qs}` : ""}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setSkills(data.skills || []);
+        if (typeof data.recentTurnsSampled === "number") {
+          setRecentTurnsSampled(data.recentTurnsSampled);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [cwd, sessionId]);
 
   useImperativeHandle(ref, () => ({ refresh: fetchSkills }), [fetchSkills]);
 
@@ -128,20 +137,47 @@ export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>
               ),
           ),
         );
+      } else {
+        const body = await res.json().catch(() => ({}));
+        showToast({
+          type: "error",
+          message: body?.error || `Failed to delete /${skill.name}`,
+        });
       }
     },
     [buildSkillUrl],
   );
 
-  const filtered = search
-    ? skills.filter(
-        (s) =>
-          s.name.toLowerCase().includes(search.toLowerCase()) ||
-          s.description.toLowerCase().includes(search.toLowerCase()),
-      )
-    : skills;
+  const handleToggleEnabled = useCallback(
+    async (skill: SkillItem, enabled: boolean) => {
+      try {
+        const res = await fetch("/api/skills/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: skill.name, enabled }),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body?.error || `HTTP ${res.status}`);
+        }
+        await fetchSkills();
+      } catch (err) {
+        showToast({
+          type: "error",
+          message: err instanceof Error ? err.message : `Failed to toggle /${skill.name}`,
+        });
+      }
+    },
+    [fetchSkills],
+  );
 
-  // Picker source order: global → project → installed → plugin → sdk.
+  const filtered = skills.filter((s) => {
+    if (!matchesExtensionRuntimeFilter(s.matrix, runtimeFilter)) return false;
+    if (!search) return true;
+    const q = search.toLowerCase();
+    return s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q);
+  });
+
   const groups: Array<{
     source: SkillSource;
     labelKey: TranslationKey;
@@ -154,24 +190,17 @@ export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>
     { source: "sdk", labelKey: "skills.source.sdk", items: filtered.filter((s) => s.source === "sdk") },
   ];
 
-  // Counts include filtered set (so the parent's filter pill matches
-  // what the body renders). Suppress while still loading so a cold
-  // visit to /plugins#cli doesn't briefly mount Skills with skills=[],
-  // ship a 0-count to the host, and freeze "Skills 0" on the pill
-  // until the user actually visits Skills (Phase 2D.4 P2 round 2,
-  // 2026-05-02).
   useEffect(() => {
     if (!onCountsChange || loading) return;
-    const next = {
+    onCountsChange({
       global: groups[0].items.length,
       project: groups[1].items.length,
       installed: groups[2].items.length,
       plugin: groups[3].items.length,
       sdk: groups[4].items.length,
-    };
-    onCountsChange(next);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtered, loading]);
+  }, [filtered.length, runtimeFilter, search, loading]);
 
   if (loading) {
     return (
@@ -188,7 +217,7 @@ export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>
     return (
       <SkillsEmptyState
         onCreate={onCreateSkill}
-        hasSearch={!!search}
+        hasSearch={!!search || runtimeFilter !== "all"}
       />
     );
   }
@@ -212,7 +241,10 @@ export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>
                   <SkillCard
                     key={skill.filePath || `${skill.source}:${skill.installedSource ?? "default"}:${skill.name}`}
                     skill={skill}
+                    recentTurnsSampled={recentTurnsSampled}
                     onOpen={() => setOpenSkill(skill)}
+                    onToggle={(enabled) => { void handleToggleEnabled(skill, enabled); }}
+                    onRequestDelete={() => setDeleteTarget(skill)}
                   />
                 ))}
               </div>
@@ -226,27 +258,74 @@ export const SkillsManager = forwardRef<SkillsManagerHandle, SkillsManagerProps>
         onClose={() => setOpenSkill(null)}
         onDelete={handleDelete}
       />
+
+      <AlertDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("plugins.menu.delete" as TranslationKey)} /{deleteTarget?.name}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteTarget?.filePath || `/${deleteTarget?.name ?? ""}`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={() => {
+                if (deleteTarget) {
+                  void handleDelete(deleteTarget);
+                  setDeleteTarget(null);
+                }
+              }}
+            >
+              {t("plugins.menu.delete" as TranslationKey)}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 });
 
 function SkillCard({
   skill,
+  recentTurnsSampled,
   onOpen,
+  onToggle,
+  onRequestDelete,
 }: {
   skill: SkillItem;
+  recentTurnsSampled: number;
   onOpen: () => void;
+  onToggle: (enabled: boolean) => void;
+  onRequestDelete: () => void;
 }) {
   const { t } = useTranslation();
   const editable = skill.editable !== false;
-  const readOnlyReasonKey: TranslationKey | null =
-    skill.readOnlyReason === "sdk"
-      ? "skills.readOnlyReason.sdk"
-      : skill.readOnlyReason === "file_not_writable"
-        ? "skills.readOnlyReason.fileNotWritable"
-        : skill.readOnlyReason === "out_of_cwd"
-          ? "skills.readOnlyReason.outOfCwd"
-          : null;
+  const readOnlyReasonKey = getSkillReadOnlyReasonKey(skill.readOnlyReason);
+  const readOnlyReasonText = readOnlyReasonKey ? t(readOnlyReasonKey) : null;
+  const isSwitchable =
+    skill.source === "global" || skill.source === "project" || skill.source === "installed";
+  const isEnabled = skill.enabled !== false;
+
+  const impactParts: string[] = [];
+  if (typeof skill.estimatedTokens === "number" && skill.estimatedTokens > 0) {
+    impactParts.push(
+      t("plugins.metrics.estTokens" as TranslationKey, {
+        tokens: formatCompactEstTokens(skill.estimatedTokens),
+      }),
+    );
+  }
+  if (typeof skill.recentCalls === "number" && skill.recentCalls > 0) {
+    impactParts.push(
+      t("plugins.metrics.recentCalls" as TranslationKey, {
+        turns: recentTurnsSampled,
+        count: skill.recentCalls,
+      }),
+    );
+  }
 
   return (
     <div
@@ -260,25 +339,54 @@ function SkillCard({
         }
       }}
       aria-label={`/${skill.name} — ${skill.description}`}
-      className="rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring flex flex-col gap-2",
+        isSwitchable && !isEnabled && "opacity-60 hover:bg-card",
+      )}
     >
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-sm font-medium font-mono truncate min-w-0 max-w-full">
+      {/* Row 1: Switch + name + source/readonly pill + kebab menu */}
+      <div className="flex items-center gap-2">
+        <Switch
+          size="sm"
+          checked={isSwitchable ? isEnabled : true}
+          disabled={!isSwitchable}
+          onCheckedChange={onToggle}
+          onClick={(e) => e.stopPropagation()}
+          title={!isSwitchable ? (readOnlyReasonText ?? undefined) : undefined}
+        />
+        <span className="text-sm font-medium font-mono truncate min-w-0 flex-1">
           /{skill.name}
         </span>
-        {!editable && readOnlyReasonKey && (
+        {!editable && readOnlyReasonText && (
           <span
-            className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-            title={t(readOnlyReasonKey)}
+            className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
+            title={readOnlyReasonText}
           >
             <Lock size={10} />
-            {t(readOnlyReasonKey)}
+            {skill.source}
           </span>
         )}
+        <ExtensionCardMenu
+          onDetail={onOpen}
+          onDelete={editable ? onRequestDelete : undefined}
+          deleteDisabledReason={!editable ? readOnlyReasonText : null}
+        />
       </div>
+
+      {/* Row 2: Description */}
       {skill.description && (
-        <p className="text-xs text-muted-foreground mt-2 leading-relaxed line-clamp-3">
+        <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
           {skill.description}
+        </p>
+      )}
+
+      {/* Row 3: 3-runtime injection dots */}
+      <ExtensionRuntimeMatrixRow matrix={skill.matrix} className="mt-0.5" />
+
+      {/* Row 4: Real / labeled-estimated impact metrics */}
+      {impactParts.length > 0 && (
+        <p className="text-[11px] text-muted-foreground tabular-nums">
+          {impactParts.join(" · ")}
         </p>
       )}
     </div>

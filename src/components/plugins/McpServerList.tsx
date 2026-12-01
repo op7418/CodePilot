@@ -4,6 +4,17 @@ import { Button } from '@/components/ui/button';
 import { SpinnerGap, WifiHigh } from "@/components/ui/icon";
 import { CodePilotIcon } from "@/components/ui/semantic-icon";
 import { Switch } from '@/components/ui/switch';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import {
+  ExtensionCardMenu,
+  ExtensionRuntimeMatrixRow,
+  formatCompactEstTokens,
+  type RuntimeInjectionMatrixDto,
+} from '@/components/plugins/ExtensionRuntimeRow';
 import { useTranslation } from '@/hooks/useTranslation';
 import { showToast } from '@/hooks/useToast';
 import type { TranslationKey } from '@/i18n';
@@ -11,11 +22,6 @@ import type { MCPServer } from '@/types';
 import { cn } from '@/lib/utils';
 import { useState, useCallback } from 'react';
 
-/**
- * Runtime status carried alongside each user-installed server. Mirrors
- * the SDK `McpServerStatus` type but kept narrow — we only consume
- * status, optional serverInfo, and tools when connected.
- */
 export interface McpRuntimeStatus {
   name: string;
   status: 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled';
@@ -23,9 +29,26 @@ export interface McpRuntimeStatus {
   tools?: { name: string; description?: string }[];
 }
 
+export interface NativeMcpMetricsDto {
+  status: 'connected' | 'connecting' | 'failed' | 'disabled';
+  tools: number;
+  toolNames: string[];
+  lastConnectMs?: number;
+  connectedAt?: number;
+  estimatedTokens?: number;
+  error?: string;
+}
+
+type MCPServerWithSource = MCPServer & { _source?: string };
+
 interface McpServerListProps {
-  servers: Record<string, MCPServer>;
-  onOpenDetail: (name: string, server: MCPServer) => void;
+  servers: Record<string, MCPServerWithSource>;
+  matrices?: Record<string, RuntimeInjectionMatrixDto>;
+  nativeMetrics?: Record<string, NativeMcpMetricsDto>;
+  recentCallsByServer?: Record<string, number>;
+  recentTurnsSampled?: number;
+  onOpenDetail: (name: string, server: MCPServerWithSource, initialMode?: 'detail' | 'edit') => void;
+  onRequestDelete?: (name: string) => void;
   onToggleEnabled?: (name: string, enabled: boolean) => void;
   runtimeStatus?: McpRuntimeStatus[];
   activeSessionId?: string;
@@ -43,26 +66,38 @@ function getServerTypeInfo(server: MCPServer): { label: string; iconKind: 'wifi'
   }
 }
 
-// Status pill in design.md dialect: rounded-full, optional dot, muted
-// background tone. Returns null when there's no runtime info to surface.
-function getStatusPill(status: McpRuntimeStatus['status']) {
+export function getLocalizedMcpStatusPill(
+  status: McpRuntimeStatus['status'],
+  t: (key: TranslationKey) => string,
+) {
   switch (status) {
     case 'connected':
-      return { label: 'Connected', tone: 'bg-status-success-muted text-status-success-foreground', dot: 'bg-status-success-foreground' };
+      return { label: t('mcp.status.connected' as TranslationKey), tone: 'bg-status-success-muted text-status-success-foreground', dot: 'bg-status-success-foreground' };
     case 'failed':
-      return { label: 'Failed', tone: 'bg-status-error-muted text-status-error-foreground', dot: 'bg-status-error-foreground' };
+      return { label: t('mcp.status.failed' as TranslationKey), tone: 'bg-status-error-muted text-status-error-foreground', dot: 'bg-status-error-foreground' };
     case 'needs-auth':
-      return { label: 'Auth Required', tone: 'bg-status-warning-muted text-status-warning-foreground', dot: 'bg-status-warning-foreground' };
+      return { label: t('mcp.status.needsAuth' as TranslationKey), tone: 'bg-status-warning-muted text-status-warning-foreground', dot: 'bg-status-warning-foreground' };
     case 'pending':
-      return { label: 'Pending', tone: 'bg-primary/10 text-primary', dot: 'bg-primary' };
+      return { label: t('mcp.status.pending' as TranslationKey), tone: 'bg-primary/10 text-primary', dot: 'bg-primary' };
     case 'disabled':
-      return { label: 'Disabled', tone: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground' };
+      return { label: t('mcp.status.disabled' as TranslationKey), tone: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground' };
     default:
       return null;
   }
 }
 
-export function McpServerList({ servers, onOpenDetail, onToggleEnabled, runtimeStatus, activeSessionId }: McpServerListProps) {
+export function McpServerList({
+  servers,
+  matrices,
+  nativeMetrics,
+  recentCallsByServer,
+  recentTurnsSampled = 20,
+  onOpenDetail,
+  onRequestDelete,
+  onToggleEnabled,
+  runtimeStatus,
+  activeSessionId,
+}: McpServerListProps) {
   const { t } = useTranslation();
   const entries = Object.entries(servers);
   const [reconnecting, setReconnecting] = useState<Set<string>>(new Set());
@@ -82,9 +117,7 @@ export function McpServerList({ servers, onOpenDetail, onToggleEnabled, runtimeS
         try {
           const data = await res.json();
           if (data?.error) message = data.error;
-        } catch {
-          // body not json — keep status fallback
-        }
+        } catch { /* ignore */ }
         showToast({
           type: 'error',
           message: `${t('mcp.reconnect' as TranslationKey)} · ${serverName}: ${message}`,
@@ -129,14 +162,11 @@ export function McpServerList({ servers, onOpenDetail, onToggleEnabled, runtimeS
       <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
         <CodePilotIcon name="disk" size={40} className="mb-3 opacity-50" aria-hidden />
         <p className="text-sm">{t('mcp.noServers')}</p>
-        <p className="text-xs mt-1">
-          {t('mcp.noServersDesc')}
-        </p>
+        <p className="text-xs mt-1">{t('mcp.noServersDesc')}</p>
       </div>
     );
   }
 
-  // Build a lookup for runtime status by server name
   const statusByName = new Map<string, McpRuntimeStatus>();
   if (runtimeStatus) {
     for (const s of runtimeStatus) {
@@ -149,11 +179,27 @@ export function McpServerList({ servers, onOpenDetail, onToggleEnabled, runtimeS
       {entries.map(([name, server]) => {
         const typeInfo = getServerTypeInfo(server);
         const runtime = statusByName.get(name);
-        const statusPill = runtime ? getStatusPill(runtime.status) : null;
+        const nativeMetric = nativeMetrics?.[name];
+        const statusPill = runtime ? getLocalizedMcpStatusPill(runtime.status, t) : null;
         const isReconnecting = reconnecting.has(name);
         const isToggling = toggling.has(name);
         const isDisabled = server.enabled === false;
-        const toolCount = runtime?.tools?.length ?? 0;
+        const isProjectReadOnly = server._source === 'project';
+        const deleteDisabledReason = isProjectReadOnly
+          ? t('mcp.readOnlyReason.project' as TranslationKey)
+          : null;
+
+        const toolCount =
+          (nativeMetric && nativeMetric.tools > 0 ? nativeMetric.tools : undefined)
+          ?? (runtime?.tools && runtime.tools.length > 0 ? runtime.tools.length : undefined);
+
+        const estTokens =
+          nativeMetric?.estimatedTokens
+          ?? (runtime?.tools && runtime.tools.length > 0
+            ? Math.ceil(runtime.tools.reduce((sum, tl) => sum + tl.name.length + (tl.description?.length ?? 100) + 40, 0) / 4)
+            : undefined);
+
+        const recentCalls = recentCallsByServer?.[name] ?? 0;
 
         const commandLine = server.url
           ? server.url
@@ -164,37 +210,33 @@ export function McpServerList({ servers, onOpenDetail, onToggleEnabled, runtimeS
             key={name}
             role="button"
             tabIndex={0}
-            onClick={() => onOpenDetail(name, server)}
+            onClick={() => onOpenDetail(name, server, 'detail')}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                onOpenDetail(name, server);
+                onOpenDetail(name, server, 'detail');
               }
             }}
             aria-label={`${name} — ${typeInfo.label}`}
-            // Same chrome as built-in cards (rounded-lg + soft border + p-5 + hover wash)
-            // so the two MCP card families read as one continuous catalogue.
             className={cn(
-              "rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              isDisabled && "opacity-50 hover:bg-card",
+              "rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring flex flex-col gap-2",
+              isDisabled && "opacity-60 hover:bg-card",
             )}
           >
-            {/* Identity row: switch + name + inline pills (transport / status / tool count) */}
-            <div className="flex items-center gap-2 flex-wrap">
+            {/* Row 1: Switch + name + transport/status pills + kebab menu */}
+            <div className="flex items-center gap-2">
               {onToggleEnabled && (
                 <Switch
                   size="sm"
                   checked={!isDisabled}
                   onCheckedChange={(checked) => onToggleEnabled(name, checked)}
-                  // Stop propagation so toggling the switch doesn't open
-                  // the detail dialog.
                   onClick={(e) => e.stopPropagation()}
                 />
               )}
-              <span className="text-sm font-medium font-mono truncate min-w-0 max-w-full">
+              <span className="text-sm font-medium font-mono truncate min-w-0 flex-1">
                 {name}
               </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
                 {typeInfo.iconKind === 'wifi' ? (
                   <WifiHigh size={10} className={typeInfo.color} />
                 ) : typeInfo.iconKind === 'web' ? (
@@ -207,76 +249,121 @@ export function McpServerList({ servers, onOpenDetail, onToggleEnabled, runtimeS
               {statusPill ? (
                 <span
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
                     statusPill.tone,
                   )}
                 >
                   <span className={cn("size-1.5 rounded-full", statusPill.dot)} />
                   {statusPill.label}
                 </span>
-              ) : (
-                <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  {t('provider.configured')}
+              ) : !activeSessionId ? (
+                <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
+                  {t('mcp.status.noActiveSession' as TranslationKey)}
                 </span>
-              )}
-              {toolCount > 0 && (
-                <span className="text-[10px] text-muted-foreground">
-                  {toolCount} {t('mcp.toolCount' as TranslationKey)}
-                </span>
-              )}
+              ) : null}
+              <ExtensionCardMenu
+                onDetail={() => onOpenDetail(name, server, 'detail')}
+                onEdit={!isProjectReadOnly ? () => onOpenDetail(name, server, 'edit') : undefined}
+                onDelete={!isProjectReadOnly && onRequestDelete ? () => onRequestDelete(name) : undefined}
+                deleteDisabledReason={deleteDisabledReason}
+              />
             </div>
 
-            {/* Command / URL — mono, clipped at 2 lines so cards stay aligned. */}
+            {/* Row 2: Command / URL */}
             <p
-              className="text-xs font-mono text-muted-foreground mt-2 leading-relaxed line-clamp-2 break-all"
+              className="text-xs font-mono text-muted-foreground leading-relaxed line-clamp-2 break-all"
               title={commandLine}
             >
               {commandLine}
             </p>
 
-            {runtime?.serverInfo && (
-              <p className="text-[10px] text-muted-foreground mt-1.5">
-                {runtime.serverInfo.name} v{runtime.serverInfo.version}
-              </p>
+            {/* Row 3: 3-runtime injection dots */}
+            <ExtensionRuntimeMatrixRow matrix={matrices?.[name]} className="mt-0.5" />
+
+            {/* Row 4: Real / labeled-estimated impact metrics (only present fields) */}
+            {(toolCount !== undefined || estTokens !== undefined || nativeMetric?.lastConnectMs !== undefined || recentCalls > 0) && (
+              <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                {toolCount !== undefined && (
+                  <span>{t('mcp.toolCount' as TranslationKey, { count: toolCount })}</span>
+                )}
+                {estTokens !== undefined && estTokens > 0 && (
+                  <>
+                    {toolCount !== undefined && <span aria-hidden>·</span>}
+                    <span>
+                      {t('plugins.metrics.estTokens' as TranslationKey, {
+                        tokens: formatCompactEstTokens(estTokens),
+                      })}
+                    </span>
+                  </>
+                )}
+                {nativeMetric?.lastConnectMs !== undefined && (
+                  <>
+                    {(toolCount !== undefined || (estTokens !== undefined && estTokens > 0)) && <span aria-hidden>·</span>}
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="cursor-help underline decoration-dotted underline-offset-2" onClick={(e) => e.stopPropagation()}>
+                          {t('plugins.metrics.connectMs' as TranslationKey, { ms: nativeMetric.lastConnectMs })}
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent side="top" className="text-xs">
+                        {t('plugins.metrics.connectMsTooltip' as TranslationKey)}
+                      </TooltipContent>
+                    </Tooltip>
+                  </>
+                )}
+                {recentCalls > 0 && (
+                  <>
+                    {(toolCount !== undefined || (estTokens !== undefined && estTokens > 0) || nativeMetric?.lastConnectMs !== undefined) && <span aria-hidden>·</span>}
+                    <span>
+                      {t('plugins.metrics.recentCalls' as TranslationKey, {
+                        turns: recentTurnsSampled,
+                        count: recentCalls,
+                      })}
+                    </span>
+                  </>
+                )}
+              </div>
             )}
 
-            {/* Reconnect / Enable — only when runtime status calls for it.
-                Edit / Delete moved into the detail dialog (card click). */}
+            {/* Reconnect / Enable quick action when runtime reports failed/disabled */}
             {(runtime?.status === 'failed' || runtime?.status === 'disabled') && activeSessionId && (
-              <div className="flex items-center gap-1 mt-3 -mb-1 -mr-1 self-end">
+              <div className="flex items-center gap-1 mt-1 self-end">
                 {runtime?.status === 'failed' && (
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-8 w-8 relative"
+                    className="h-7 w-7 text-muted-foreground hover:text-primary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleReconnect(name);
+                    }}
                     disabled={isReconnecting}
-                    onClick={(e) => { e.stopPropagation(); handleReconnect(name); }}
-                    title={t('mcp.reconnectPreviewTooltip' as TranslationKey)}
-                    aria-label={`${t('mcp.reconnect' as TranslationKey)} ${name} (${t('common.preview' as TranslationKey)})`}
+                    title={t('mcp.reconnect' as TranslationKey)}
                   >
                     {isReconnecting ? (
                       <SpinnerGap size={14} className="animate-spin" />
                     ) : (
                       <CodePilotIcon name="refresh" size="sm" aria-hidden />
                     )}
-                    <span
-                      className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-status-warning"
-                      aria-hidden="true"
-                    />
                   </Button>
                 )}
                 {runtime?.status === 'disabled' && (
                   <Button
                     variant="ghost"
-                    size="sm"
-                    className="h-8 text-xs"
+                    size="icon"
+                    className="h-7 w-7 text-muted-foreground hover:text-status-success-foreground"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggle(name, true);
+                    }}
                     disabled={isToggling}
-                    onClick={(e) => { e.stopPropagation(); handleToggle(name, true); }}
+                    title={t('mcp.enable' as TranslationKey)}
                   >
                     {isToggling ? (
-                      <SpinnerGap size={14} className="animate-spin mr-1" />
-                    ) : null}
-                    {t('mcp.enable' as TranslationKey)}
+                      <SpinnerGap size={14} className="animate-spin" />
+                    ) : (
+                      <CodePilotIcon name="play" size="sm" aria-hidden />
+                    )}
                   </Button>
                 )}
               </div>

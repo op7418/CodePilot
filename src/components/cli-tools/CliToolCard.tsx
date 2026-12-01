@@ -4,9 +4,16 @@ import { useState } from "react";
 import { CaretDown } from "@/components/ui/icon";
 import { CodePilotIcon } from "@/components/ui/semantic-icon";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import {
+  ExtensionCardMenu,
+  ExtensionRuntimeMatrixRow,
+  type RuntimeInjectionMatrixDto,
+} from "@/components/plugins/ExtensionRuntimeRow";
 import { useTranslation } from "@/hooks/useTranslation";
 import type { TranslationKey } from "@/i18n";
 import type { CliToolDefinition, CliToolRuntimeInfo, CliToolPlatform } from "@/types";
+import { cn } from "@/lib/utils";
 
 /** Compute agent compatibility score (0-5) from tool definition fields */
 export function computeAgentScore(tool: { agentFriendly?: boolean; supportsJson?: boolean; supportsSchema?: boolean; supportsDryRun?: boolean; contextFriendly?: boolean }): number {
@@ -23,8 +30,12 @@ interface CliToolCardProps {
   tool: CliToolDefinition;
   runtimeInfo?: CliToolRuntimeInfo;
   variant: 'installed' | 'recommended';
+  enabled?: boolean;
+  matrix?: RuntimeInjectionMatrixDto;
   autoDescription?: { zh: string; en: string };
   onDetail: () => void;
+  onToggle?: (enabled: boolean) => void;
+  onRemove?: () => void;
   onInstall?: (tool: CliToolDefinition, method: string) => void;
   locale: string;
   platform: string;
@@ -34,8 +45,12 @@ export function CliToolCard({
   tool,
   runtimeInfo,
   variant,
+  enabled = true,
+  matrix,
   autoDescription,
   onDetail,
+  onToggle,
+  onRemove,
   onInstall,
   locale,
   platform,
@@ -86,11 +101,22 @@ export function CliToolCard({
       // Canonical Settings card chrome (`docs/design.md` § Card system):
       // rounded-lg + soft border + p-5 + bg-card. Same as Skills + MCP
       // cards so the three plugin lists read as one continuous catalogue.
-      className="rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring flex flex-col gap-2",
+        variant === 'installed' && !enabled && "opacity-60 hover:bg-card",
+      )}
     >
-      <div className="flex items-center gap-2 flex-wrap">
-        <h3 className="font-medium text-sm truncate min-w-0 max-w-full">{tool.name}</h3>
-        {tool.categories.map(cat => (
+      <div className="flex items-center gap-2">
+        {variant === 'installed' && onToggle && (
+          <Switch
+            size="sm"
+            checked={enabled}
+            onCheckedChange={onToggle}
+            onClick={(e) => e.stopPropagation()}
+          />
+        )}
+        <h3 className="font-medium text-sm truncate min-w-0 flex-1">{tool.name}</h3>
+        {tool.categories.slice(0, 1).map(cat => (
           <span
             key={cat}
             className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
@@ -103,14 +129,25 @@ export function CliToolCard({
             v{runtimeInfo.version}
           </span>
         )}
+        {variant === 'installed' && (
+          <ExtensionCardMenu
+            onDetail={onDetail}
+            onDelete={onRemove}
+            deleteLabel={t('plugins.menu.removeFromCodePilot' as TranslationKey)}
+          />
+        )}
       </div>
 
-      <p className="text-xs text-muted-foreground mt-2 leading-relaxed line-clamp-3">
+      <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
         {summary || t('cliTools.noDescription' as TranslationKey)}
       </p>
 
+      {variant === 'installed' && (
+        <ExtensionRuntimeMatrixRow matrix={matrix} className="mt-0.5" />
+      )}
+
       {(score > 0 || showInstallButton) && (
-        <div className="flex items-center justify-between mt-3 gap-2">
+        <div className="flex items-center justify-between mt-1 gap-2">
           {score > 0 ? (
             <div className="flex items-center gap-1">
               <span className="text-[10px] text-muted-foreground">{t('cliTools.agentFriendliness' as TranslationKey)}</span>

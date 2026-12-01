@@ -13,6 +13,25 @@ import { CliToolBatchDescribeDialog } from "./CliToolBatchDescribeDialog";
 import { SpinnerGap, Warning } from "@/components/ui/icon";
 import { CodePilotIcon } from "@/components/ui/semantic-icon";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  ExtensionCardMenu,
+  ExtensionRuntimeMatrixRow,
+  matchesExtensionRuntimeFilter,
+  type ExtensionRuntimeFilter,
+  type RuntimeInjectionMatrixDto,
+} from "@/components/plugins/ExtensionRuntimeRow";
+import { cn } from "@/lib/utils";
 import { EXTRA_WELL_KNOWN_BINS } from "@/lib/cli-tools-catalog";
 
 type AutoDescCache = Record<string, { zh: string; en: string; structured?: unknown }>;
@@ -39,6 +58,7 @@ interface CliToolsManagerProps {
    * recommended lists by name + description. Empty = show everything.
    */
   search?: string;
+  runtimeFilter?: ExtensionRuntimeFilter;
 }
 
 export interface CliToolsManagerHandle {
@@ -47,14 +67,17 @@ export interface CliToolsManagerHandle {
 }
 
 export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManagerProps>(function CliToolsManager(
-  { variant = "standalone", onCountChange, search = "" },
+  { variant = "standalone", onCountChange, search = "", runtimeFilter = "all" },
   ref,
 ) {
   const { t, locale } = useTranslation();
   const router = useRouter();
+  void router;
   const [catalog, setCatalog] = useState<CliToolDefinition[]>([]);
   const [runtimeInfos, setRuntimeInfos] = useState<CliToolRuntimeInfo[]>([]);
   const [extraDetected, setExtraDetected] = useState<CliToolRuntimeInfo[]>([]);
+  const [disabledIds, setDisabledIds] = useState<Set<string>>(new Set());
+  const [matrices, setMatrices] = useState<Record<string, RuntimeInjectionMatrixDto>>({});
   const [platform, setPlatform] = useState<string>('');
   const [hasBrew, setHasBrew] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -64,7 +87,7 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
   // Dialog state
   const [detailTool, setDetailTool] = useState<{ tool: CliToolDefinition; canInstall: boolean } | null>(null);
   const [extraDetailTool, setExtraDetailTool] = useState<{ displayName: string; runtimeInfo: CliToolRuntimeInfo } | null>(null);
-  // installTool state removed — install now navigates to chat
+  const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string; kind: 'catalog' | 'custom' } | null>(null);
   const [batchDescribeOpen, setBatchDescribeOpen] = useState(false);
 
   const fetchData = useCallback(async () => {
@@ -78,6 +101,8 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
       setCatalog(catalogData.tools || []);
       setRuntimeInfos(installedData.tools || []);
       setExtraDetected(installedData.extra || []);
+      setDisabledIds(new Set(Array.isArray(installedData.disabledIds) ? installedData.disabledIds : []));
+      setMatrices(installedData.matrices || {});
       setPlatform(installedData.platform || '');
       setHasBrew(installedData.hasBrew !== false);
       setCustomTools(installedData.custom || []);
@@ -150,30 +175,29 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
     return fields.some(f => f && f.toLowerCase().includes(query));
   };
   const filteredInstalledCatalog = installedCatalogTools.filter(tool =>
-    matchesQuery(tool.name, tool.summaryZh, tool.summaryEn, tool.id)
+    matchesExtensionRuntimeFilter(matrices[tool.id], runtimeFilter)
+    && matchesQuery(tool.name, tool.summaryZh, tool.summaryEn, tool.id)
   );
   const filteredExtraDetected = extraDetected.filter(info => {
+    if (!matchesExtensionRuntimeFilter(matrices[info.id], runtimeFilter)) return false;
     const entry = EXTRA_WELL_KNOWN_BINS.find(([eid]) => eid === info.id);
     const displayName = entry?.[1] ?? info.id;
     const desc = autoDescriptions[info.id];
     return matchesQuery(displayName, info.id, desc?.zh, desc?.en);
   });
   const filteredCustomTools = customTools.filter(ct => {
+    if (!matchesExtensionRuntimeFilter(matrices[ct.id], runtimeFilter)) return false;
     const desc = autoDescriptions[ct.id];
     return matchesQuery(ct.name, ct.id, ct.binPath, desc?.zh, desc?.en);
   });
   const filteredRecommended = recommendedTools.filter(tool =>
-    matchesQuery(tool.name, tool.summaryZh, tool.summaryEn, tool.id)
+    runtimeFilter === 'all' && matchesQuery(tool.name, tool.summaryZh, tool.summaryEn, tool.id)
   );
   const installedHasMatches =
     filteredInstalledCatalog.length + filteredExtraDetected.length + filteredCustomTools.length > 0;
 
-  // Report installed count to the host page so the unified
-  // ExtensionsPage filter pill can render "CLI (N)". Sums catalog
-  // installs + system-detected extras + user-added custom tools.
-  // Gated on `!loading` to avoid a cold mount shipping 0 to the host
-  // before the catalog/installed fetch returns.
-  const installedCount = installedCatalogTools.length + extraDetected.length + customTools.length;
+  const installedCount =
+    filteredInstalledCatalog.length + filteredExtraDetected.length + filteredCustomTools.length;
   useEffect(() => {
     if (loading) return;
     onCountChange?.(installedCount);
@@ -230,6 +254,36 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
     }
   };
 
+  const handleToggleCliTool = async (id: string, enabled: boolean) => {
+    try {
+      const res = await fetch('/api/cli-tools/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, enabled }),
+      });
+      if (res.ok) {
+        await fetchData();
+      }
+    } catch (err) {
+      console.error('Failed to toggle CLI tool:', err);
+    }
+  };
+
+  const handleRemoveFromCodePilot = async (id: string) => {
+    try {
+      const res = await fetch('/api/cli-tools/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, action: 'remove' }),
+      });
+      if (res.ok) {
+        await fetchData();
+      }
+    } catch (err) {
+      console.error('Failed to remove CLI tool from CodePilot:', err);
+    }
+  };
+
   const handleBatchDescribeComplete = (results: AutoDescCache) => {
     // Descriptions are already persisted by the describe API route.
     // Merge into local state for immediate UI update.
@@ -272,18 +326,25 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Catalog tools that are installed */}
-            {filteredInstalledCatalog.map(tool => (
-              <CliToolCard
-                key={tool.id}
-                tool={tool}
-                runtimeInfo={getRuntimeInfo(tool.id)!}
-                variant="installed"
-                autoDescription={autoDescriptions[tool.id]}
-                onDetail={() => setDetailTool({ tool, canInstall: false })}
-                locale={locale}
-                platform={platform}
-              />
-            ))}
+            {filteredInstalledCatalog.map(tool => {
+              const enabled = !disabledIds.has(tool.id.toLowerCase());
+              return (
+                <CliToolCard
+                  key={tool.id}
+                  tool={tool}
+                  runtimeInfo={getRuntimeInfo(tool.id)!}
+                  variant="installed"
+                  enabled={enabled}
+                  matrix={matrices[tool.id]}
+                  autoDescription={autoDescriptions[tool.id]}
+                  onDetail={() => setDetailTool({ tool, canInstall: false })}
+                  onToggle={(nextEnabled) => { void handleToggleCliTool(tool.id, nextEnabled); }}
+                  onRemove={() => setRemoveTarget({ id: tool.id, name: tool.name, kind: 'catalog' })}
+                  locale={locale}
+                  platform={platform}
+                />
+              );
+            })}
             {/* Extra system-detected tools (not in catalog) */}
             {filteredExtraDetected.map(info => {
               const entry = EXTRA_WELL_KNOWN_BINS.find(([eid]) => eid === info.id);
@@ -291,6 +352,7 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
               const desc = autoDescriptions[info.id];
               const compat = (desc?.structured as Record<string, unknown>)?.agentCompat as Record<string, boolean> | undefined;
               const score = compat ? computeAgentScore(compat) : 0;
+              const enabled = !disabledIds.has(info.id.toLowerCase());
               return (
                 <div
                   key={info.id}
@@ -304,10 +366,19 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
                     }
                   }}
                   aria-label={`${displayName} — ${desc ? (locale === 'zh' ? desc.zh : desc.en) : t('cliTools.systemDetected')}`}
-                  className="rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className={cn(
+                    "rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring flex flex-col gap-2",
+                    !enabled && "opacity-60 hover:bg-card",
+                  )}
                 >
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-medium text-sm truncate min-w-0 max-w-full">{displayName}</h3>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      size="sm"
+                      checked={enabled}
+                      onCheckedChange={(nextEnabled) => { void handleToggleCliTool(info.id, nextEnabled); }}
+                      onClick={(e) => e.stopPropagation()}
+                    />
+                    <h3 className="font-medium text-sm truncate min-w-0 flex-1">{displayName}</h3>
                     <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
                       {t('cliTools.systemDetected')}
                     </span>
@@ -316,14 +387,20 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
                         v{info.version}
                       </span>
                     )}
+                    <ExtensionCardMenu
+                      onDetail={() => setExtraDetailTool({ displayName, runtimeInfo: info })}
+                      onDelete={() => setRemoveTarget({ id: info.id, name: displayName, kind: 'catalog' })}
+                      deleteLabel={t('plugins.menu.removeFromCodePilot' as TranslationKey)}
+                    />
                   </div>
-                  <p className="text-xs text-muted-foreground mt-2 leading-relaxed line-clamp-3">
+                  <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
                     {desc
                       ? (locale === 'zh' ? desc.zh : desc.en)
                       : t('cliTools.noDescription' as TranslationKey)}
                   </p>
+                  <ExtensionRuntimeMatrixRow matrix={matrices[info.id]} className="mt-0.5" />
                   {score > 0 && (
-                    <div className="flex items-center gap-1 mt-3">
+                    <div className="flex items-center gap-1 mt-1">
                       <span className="text-[10px] text-muted-foreground">{t('cliTools.agentFriendliness' as TranslationKey)}</span>
                       <div className="flex gap-0.5">
                         {[1, 2, 3, 4, 5].map(i => (
@@ -344,6 +421,7 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
                 runtimeInfo: { id: ct.id, status: 'installed', version: ct.version, binPath: ct.binPath },
               });
               const score = compat ? computeAgentScore(compat) : 0;
+              const enabled = !disabledIds.has(ct.id.toLowerCase());
               return (
                 <div
                   key={ct.id}
@@ -357,10 +435,19 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
                     }
                   }}
                   aria-label={`${ct.name} — ${desc ? (locale === 'zh' ? desc.zh : desc.en) : ct.binPath}`}
-                  className="group rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className={cn(
+                    "group rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring flex flex-col gap-2",
+                    !enabled && "opacity-60 hover:bg-card",
+                  )}
                 >
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-medium text-sm truncate min-w-0 max-w-full">{ct.name}</h3>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      size="sm"
+                      checked={enabled}
+                      onCheckedChange={(nextEnabled) => { void handleToggleCliTool(ct.id, nextEnabled); }}
+                      onClick={(e) => e.stopPropagation()}
+                    />
+                    <h3 className="font-medium text-sm truncate min-w-0 flex-1">{ct.name}</h3>
                     <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
                       {t('cliTools.customTool' as TranslationKey)}
                     </span>
@@ -369,36 +456,27 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
                         v{ct.version}
                       </span>
                     )}
+                    <ExtensionCardMenu
+                      onDetail={openCustomDetail}
+                      onDelete={() => setRemoveTarget({ id: ct.id, name: ct.name, kind: 'custom' })}
+                    />
                   </div>
-                  <p className="text-xs text-muted-foreground mt-2 leading-relaxed line-clamp-3">
+                  <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
                     {desc
                       ? (locale === 'zh' ? desc.zh : desc.en)
                       : ct.binPath}
                   </p>
-                  <div className="flex items-center justify-between mt-3 gap-2">
-                    {score > 0 ? (
-                      <div className="flex items-center gap-1">
-                        <span className="text-[10px] text-muted-foreground">{t('cliTools.agentFriendliness' as TranslationKey)}</span>
-                        <div className="flex gap-0.5">
-                          {[1, 2, 3, 4, 5].map(i => (
-                            <CodePilotIcon key={i} name="rating" size={10} strokeWidth={i <= score ? 2 : undefined} className={i <= score ? 'text-primary' : 'text-muted-foreground/30'} aria-hidden />
-                          ))}
-                        </div>
+                  <ExtensionRuntimeMatrixRow matrix={matrices[ct.id]} className="mt-0.5" />
+                  {score > 0 && (
+                    <div className="flex items-center gap-1 mt-1">
+                      <span className="text-[10px] text-muted-foreground">{t('cliTools.agentFriendliness' as TranslationKey)}</span>
+                      <div className="flex gap-0.5">
+                        {[1, 2, 3, 4, 5].map(i => (
+                          <CodePilotIcon key={i} name="rating" size={10} strokeWidth={i <= score ? 2 : undefined} className={i <= score ? 'text-primary' : 'text-muted-foreground/30'} aria-hidden />
+                        ))}
                       </div>
-                    ) : (
-                      <span />
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={(e) => { e.stopPropagation(); handleDeleteCustomTool(ct.id); }}
-                      className="opacity-0 group-hover:opacity-100 shrink-0 h-7 w-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all"
-                      title={`${t('cliTools.removeCustomTool' as TranslationKey)} ${ct.name}`}
-                      aria-label={`${t('cliTools.removeCustomTool' as TranslationKey)} ${ct.name}`}
-                    >
-                      <CodePilotIcon name="delete" size="sm" aria-hidden />
-                    </Button>
-                  </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -487,6 +565,41 @@ export const CliToolsManager = forwardRef<CliToolsManagerHandle, CliToolsManager
         existingDescriptions={autoDescriptions}
         onComplete={handleBatchDescribeComplete}
       />
+
+      {/* Confirm remove/delete CLI tool dialog */}
+      <AlertDialog open={!!removeTarget} onOpenChange={(open) => { if (!open) setRemoveTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {removeTarget
+                ? t('cliTools.removeConfirmTitle' as TranslationKey, { name: removeTarget.name })
+                : ''}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {removeTarget
+                ? t('cliTools.removeConfirmDesc' as TranslationKey, { name: removeTarget.name })
+                : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={() => {
+                if (!removeTarget) return;
+                if (removeTarget.kind === 'custom') {
+                  void handleDeleteCustomTool(removeTarget.id);
+                } else {
+                  void handleRemoveFromCodePilot(removeTarget.id);
+                }
+                setRemoveTarget(null);
+              }}
+            >
+              {t('cliTools.removeConfirmAction' as TranslationKey)}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       </div>
     );

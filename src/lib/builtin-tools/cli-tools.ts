@@ -30,6 +30,7 @@ import {
 } from '@/lib/db';
 import { detectAllCliTools, invalidateDetectCache } from '@/lib/cli-tools-detect';
 import { CLI_TOOLS_CATALOG, EXTRA_WELL_KNOWN_BINS } from '@/lib/cli-tools-catalog';
+import { getExcludedCliToolsForAgent } from '@/lib/extension-state';
 import { getExpandedPath } from '@/lib/platform';
 
 const execFileAsync = promisify(execFile);
@@ -128,16 +129,21 @@ export function createCliToolsTools() {
       }),
       execute: async ({ format }) => {
         try {
-          const { catalog, extra } = await detectAllCliTools();
+          const { catalog: rawCatalog, extra: rawExtra } = await detectAllCliTools();
+          const excludedIds = getExcludedCliToolsForAgent();
+          const catalog = rawCatalog.filter(rt => !excludedIds.has(rt.id.toLowerCase()));
+          const extra = rawExtra.filter(rt => !excludedIds.has(rt.id.toLowerCase()));
           const allCustom = getAllCustomCliTools();
           const descriptions = getAllCliToolDescriptions();
           // Build a lookup from binPath → shadow custom row (for install metadata)
-          const catalogBinPaths = new Set(catalog.filter(c => c.binPath).map(c => c.binPath!));
+          const catalogBinPaths = new Set(rawCatalog.filter(c => c.binPath).map(c => c.binPath!));
           const shadowByBinPath = new Map(
             allCustom.filter(ct => catalogBinPaths.has(ct.binPath)).map(ct => [ct.binPath, ct])
           );
-          // Only expose non-shadow custom rows in the custom list
-          const customTools = allCustom.filter(ct => !catalogBinPaths.has(ct.binPath));
+          // Only expose non-shadow custom rows in the custom list (excluding disabled/removed)
+          const customTools = allCustom.filter(
+            ct => !catalogBinPaths.has(ct.binPath) && !excludedIds.has(ct.id.toLowerCase()),
+          );
 
           if (format === 'json') {
             const result = {

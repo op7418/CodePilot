@@ -1,7 +1,7 @@
 # Harness 边界收口：助理运行时、额度、服务商边界、扩展管理
 
 > 创建时间：2026-12-01
-> 状态：🚧 实施中（阶段 0、1、2、3 已完成，准备进入阶段 4）
+> 状态：✅ 全部 5 阶段已完成（2026-12-01）
 > 执行者：Gemini；每个阶段完成后回写本文件的状态表和"验证记录"
 > 后续：本计划全部完成后再立项接入 Antigravity Runtime，本计划不接任何新 Runtime
 
@@ -43,7 +43,7 @@ Google 在 Antigravity 附加条款第 6 条里把"第三方 UI 包装官方 har
 | 1 | 助理固定自研运行时 + 心跳状态说清原因 | ✅ 已完成 |
 | 2 | 额度监控规则 | ✅ 已完成 |
 | 3 | 服务商边界与用量统计 | ✅ 已完成 |
-| 4 | 扩展管理与影响可见性 | ⬜ 未开始 |
+| 4 | 扩展管理与影响可见性 | ✅ 已完成 |
 
 ## 执行约定
 
@@ -376,3 +376,27 @@ API 服务商                         用于 CodePilot 运行时的 Key 和登�
   - `screenshots/phase3-providers-logged-in.png`（Harness 账号已就绪/已登录态 + Codex 额度来源/刷新 + API 服务商）
   - `screenshots/phase3-providers-logged-out.png`（Claude Code 未安装 + Codex 未登录含登录/管理按钮 + API 服务商）
   - `screenshots/phase3-usage.png`（实机 DB 365D 数据：四张 Token/缓存/命中率/会话数卡片、运行时筛选、按真实模型图例、输入/输出/缓存日分布、无任何金额展示）
+
+### 阶段 4：扩展管理与影响可见性（2026-12-01）
+
+- **Skill 开关三运行时实机 POC 结论**：
+  - **`codepilot_runtime`（✅ 可控制）**：通过 `src/lib/skill-discovery.ts` 加载 Skill；将停用名单落库至 `settings.disabled_skills_json`（`src/lib/extension-state.ts`）并在 `discoverSkills()` 过滤后，停用技能立即从 `Skill()` 列表、执行与本轮挂载中消失，且**不移动、不改名、不删除任何用户磁盘文件**。
+  - **`claude_code`（❌ 无法按单项停用）**：对 `@anthropic-ai/claude-agent-sdk` 实机探针 + 检视内置 `cli.js` 证实，虽然 `sdk.d.ts` 声明了 `Settings.skillOverrides`，但内置运行时中 `function u56(q){return "on"}` 写死返回 `"on"`；实机传入 `settings: { skillOverrides: { 'humanizer-zh': 'off' } }` 与 `disallowedTools: ['Skill(humanizer-zh)']` 后，`totalCommands=62`、`hasHumanizerZh=true`、`ctxSkills={total:55, included:55}` 均无变化。因此提供 Skill 开关（对 CodePilot 生效），并在 Claude Code 矩阵格明确标示「此运行时不受开关控制」。
+  - **`codex_runtime`（❌ 不读取 Claude 目录 / 不受开关控制）**：`src/lib/codex/home-isolation.ts` 仅镜像 `~/.codex/skills`，不读取 `~/.claude/*` 与插件目录（矩阵标「不注入」）；`~/.agents/skills` 标「无法确定」并注明「此运行时不受开关控制」。
+- **外部 MCP 停用三运行时实机 POC 结论**：
+  - 实机探针验证向 `@anthropic-ai/claude-agent-sdk` 传入 `settings: { deniedMcpServers: [{ serverName: 'deepwiki' }] }` 后，`mcpServerStatus()` 从 `[deepwiki, pencil]` 立即变为 `[pencil]`；`src/lib/claude-client.ts` 已接入 `loadDisabledMcpServerNames()` 同步下发 `deniedMcpServers` 与 `disabledMcpjsonServers`。
+  - `codepilot_runtime` 通过 `loadAllMcpServers()` 自动排除 `enabled===false`；`codex_runtime` 不加载用户 Claude MCP。三运行时结果与矩阵 100% 一致。
+- **代码与文档改完**：
+  - 核心层：`src/lib/extension-state.ts`（Skill/CLI 启停与移除状态 + 复用 `auto-invoke-accounting` 统计近 20 轮调用次数）、`src/lib/extension-injection-matrix.ts`（全部由真实加载器推导的注入矩阵与 `buildTurnMountedExtensionsSnapshot`）、`src/lib/mcp-loader.ts`（`loadDisabledMcpServerNames`）、`src/lib/claude-client.ts`（注入 `deniedMcpServers`）、`src/lib/mcp-connection-manager.ts`（实测 `lastConnectMs` 与工具定义 token 估算）、`src/lib/skills-editability.ts`（修复阶段 0 发现的 `plugin` 技能缺 `editable: false, readOnlyReason: "plugin"` 问题）、`src/lib/skill-discovery.ts`、`src/lib/cli-tools-mcp.ts`、`src/lib/builtin-tools/cli-tools.ts`。
+  - API 路由：新增 `/api/skills/toggle`、`/api/cli-tools/toggle`、`/api/cli-tools/remove`、`/api/plugins/turn-mounts`；增强 `/api/skills`、`/api/plugins/mcp`、`/api/cli-tools/installed`。
+  - UI 与 i18n：新建共享组件 `src/components/plugins/ExtensionRuntimeRow.tsx`；统一 Skills / MCP / CLI 三 tab 卡片为「开关 + 名称 + `⋯` 菜单（只读项删除置灰附原因）、描述、三运行时圆点矩阵（悬停原因）、真实/估算影响指标」四行结构；页顶新增「在 [全部 ▾] 中生效」运行时筛选；中英本地化全部 MCP 状态药丸并补齐无活动会话提示「打开一个对话后可查看」；对话内 `RunCockpitPopoverContent.tsx` 新增「本轮挂载」区块与「管理扩展」入口。
+  - Guardrail 定稿：`docs/guardrails/MCP.md` 从 stub 正式写实为 Active 契约。
+- **测试通过**：
+  - 新增 `src/__tests__/unit/extension-management-boundary.test.ts`（8 项全过：MCP 开关驱动矩阵变化、内置 MCP 矩阵、Skill 停用排除 CodePilot 且不动文件 + 标记 Claude Code 不受控、`plugin` 只读修复、CLI 开关/移除、Native MCP 连接耗时与 token 估算实测、本轮挂载跨运行时/停用反例、MCP 状态药丸 i18n），`mcp-connection-manager.test.ts` 与 `chat-static-graph.test.ts` 全部通过；全量 pre-commit `eslint` + `tsc --noEmit` + 全量单测通过。
+- **实机 UI 验收（截图已入库）**：
+  - `screenshots/phase4-plugins-skills.png`（Skills tab 统一卡片、运行时筛选、近 20 轮真实调用次数）
+  - `screenshots/phase4-plugins-mcp.png`（MCP tab 内置 + 已安装卡片、三运行时圆点、无活动会话「打开一个对话后可查看」）
+  - `screenshots/phase4-plugins-cli.png`（CLI tab 开关、`⋯` 菜单、三运行时圆点）
+  - `screenshots/phase4-plugins-filter-codex.png`（切换「在 Codex 中生效」后 MCP 从 10 项收敛为 Codex 真实注入的 5 项内置能力）
+  - `screenshots/phase4-plugins-readonly-menu.png`（只读 `plugin` 技能 `⋯` 菜单中删除置灰并展示「只读 — 由插件提供，不可在此删除」）
+  - `screenshots/phase4-chat-turn-mounts.png`（对话上下文弹窗内「本轮挂载」展示已启用 MCP、Skills 估算 token 及「管理扩展」入口）

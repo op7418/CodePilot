@@ -13,6 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { parseSkillFile, type SkillDefinition } from './skill-parser';
+import { getDisabledSkills } from './extension-state';
 
 const SKILL_FILE_PATTERNS = ['SKILL.md', '*.md'];
 const SKILL_DIRS = [
@@ -33,30 +34,42 @@ let cacheWorkingDir: string | null = null;
  * Discover all available skills for the given working directory.
  * Results are cached per working directory.
  */
-export function discoverSkills(workingDirectory?: string): SkillDefinition[] {
+export function discoverSkills(
+  workingDirectory?: string,
+  options?: { includeDisabled?: boolean },
+): SkillDefinition[] {
   const cwd = workingDirectory || process.cwd();
 
+  let raw: SkillDefinition[];
   if (cachedSkills && cacheWorkingDir === cwd) {
-    return cachedSkills;
-  }
+    raw = cachedSkills;
+  } else {
+    const skills: SkillDefinition[] = [];
+    const seen = new Set<string>(); // dedup by name
 
-  const skills: SkillDefinition[] = [];
-  const seen = new Set<string>(); // dedup by name
+    // Scan all skill directories
+    for (const dir of getSkillDirs(cwd)) {
+      if (!fs.existsSync(dir)) continue;
 
-  // Scan all skill directories
-  for (const dir of getSkillDirs(cwd)) {
-    if (!fs.existsSync(dir)) continue;
-
-    try {
-      scanDirectory(dir, skills, seen);
-    } catch {
-      // Skip inaccessible directories
+      try {
+        scanDirectory(dir, skills, seen);
+      } catch {
+        // Skip inaccessible directories
+      }
     }
+
+    cachedSkills = skills;
+    cacheWorkingDir = cwd;
+    raw = skills;
   }
 
-  cachedSkills = skills;
-  cacheWorkingDir = cwd;
-  return skills;
+  if (options?.includeDisabled) {
+    return raw;
+  }
+
+  const disabled = getDisabledSkills();
+  if (disabled.size === 0) return raw;
+  return raw.filter((s) => !disabled.has(s.name.trim().toLowerCase()));
 }
 
 /**

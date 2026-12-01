@@ -15,7 +15,7 @@
  * reads as a peer of the MCP detail dialog and the Settings cards.
  */
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -69,13 +69,12 @@ export function SkillDetailDialog({
 }: SkillDetailDialogProps) {
   const { t } = useTranslation();
   const [confirmDelete, setConfirmDelete] = useState(false);
-
-  // Reset the destructive-confirm state whenever the open skill changes
-  // — otherwise navigating from one row to another would carry over a
-  // primed delete from the previous selection.
-  useEffect(() => {
-    setConfirmDelete(false);
-  }, [skill?.name, skill?.filePath]);
+  const [prevSkillKey, setPrevSkillKey] = useState<string>("");
+  const currentSkillKey = skill ? `${skill.name}:${skill.filePath}` : "";
+  if (currentSkillKey !== prevSkillKey) {
+    setPrevSkillKey(currentSkillKey);
+    if (confirmDelete) setConfirmDelete(false);
+  }
 
   if (!skill) {
     return (
@@ -89,11 +88,13 @@ export function SkillDetailDialog({
   const readOnlyReasonKey: TranslationKey | null =
     skill.readOnlyReason === "sdk"
       ? "skills.readOnlyReason.sdk"
-      : skill.readOnlyReason === "file_not_writable"
-        ? "skills.readOnlyReason.fileNotWritable"
-        : skill.readOnlyReason === "out_of_cwd"
-          ? "skills.readOnlyReason.outOfCwd"
-          : null;
+      : skill.readOnlyReason === "plugin"
+        ? "skills.readOnlyReason.plugin"
+        : skill.readOnlyReason === "file_not_writable"
+          ? "skills.readOnlyReason.fileNotWritable"
+          : skill.readOnlyReason === "out_of_cwd"
+            ? "skills.readOnlyReason.outOfCwd"
+            : null;
 
   const handleDeleteClick = (e: React.MouseEvent) => {
     e.stopPropagation();

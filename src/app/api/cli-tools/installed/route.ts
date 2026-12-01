@@ -4,6 +4,8 @@ import { promisify } from 'util';
 import { detectAllCliTools } from '@/lib/cli-tools-detect';
 import { getExpandedPath } from '@/lib/platform';
 import { getAllCliToolDescriptions, getAllCustomCliTools } from '@/lib/db';
+import { getDisabledCliTools, getRemovedCliTools } from '@/lib/extension-state';
+import { deriveCliToolMatrix, type RuntimeInjectionMatrix } from '@/lib/extension-injection-matrix';
 
 const execFileAsync = promisify(execFile);
 
@@ -29,15 +31,34 @@ export async function GET() {
     ]);
     const descriptions = getAllCliToolDescriptions();
     const allCustom = getAllCustomCliTools();
+    const disabledSet = getDisabledCliTools();
+    const removedSet = getRemovedCliTools();
     // Filter out custom rows that shadow catalog tools (same binary path).
     // These rows exist only to store install metadata for update commands.
     const catalogBinPaths = new Set(catalog.filter(c => c.binPath).map(c => c.binPath!));
     const custom = allCustom.filter(ct => !catalogBinPaths.has(ct.binPath));
+    // Hide catalog/extra tools the user explicitly removed from CodePilot
+    // (their local OS binaries stay untouched on disk).
+    const visibleCatalog = catalog.filter(c => !removedSet.has(c.id.toLowerCase()));
+    const visibleExtra = extra.filter(e => !removedSet.has(e.id.toLowerCase()));
+
+    const matrices: Record<string, RuntimeInjectionMatrix> = {};
+    for (const item of [...visibleCatalog, ...visibleExtra, ...custom]) {
+      const idKey = item.id.toLowerCase();
+      matrices[item.id] = deriveCliToolMatrix({
+        id: item.id,
+        enabled: !disabledSet.has(idKey),
+      });
+    }
+
     return NextResponse.json({
-      tools: catalog,
-      extra,
+      tools: visibleCatalog,
+      extra: visibleExtra,
       custom,
       descriptions,
+      disabledIds: Array.from(disabledSet),
+      removedIds: Array.from(removedSet),
+      matrices,
       platform: process.platform,
       hasBrew,
     });

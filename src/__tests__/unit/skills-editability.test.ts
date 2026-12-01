@@ -101,8 +101,8 @@ describe('deriveSkillEditability — project', () => {
   });
 });
 
-describe('deriveSkillEditability — file-backed sources (global / installed / plugin)', () => {
-  for (const source of ['global', 'installed', 'plugin'] as const) {
+describe('deriveSkillEditability — file-backed sources (global / installed)', () => {
+  for (const source of ['global', 'installed'] as const) {
     it(`${source} + writable file → editable`, () => {
       const r = deriveSkillEditability({ source, filePath: writableFile });
       assert.deepEqual(r, { editable: true });
@@ -125,12 +125,25 @@ describe('deriveSkillEditability — file-backed sources (global / installed / p
     });
   }
 
+  it('plugin skills are always read-only with readOnlyReason="plugin"', () => {
+    // DELETE /api/skills/[name] only handles global/project/installed; plugin
+    // skills belong to external plugin packages and must be marked read-only.
+    assert.deepEqual(
+      deriveSkillEditability({ source: 'plugin', filePath: writableFile }),
+      { editable: false, readOnlyReason: 'plugin' },
+    );
+    assert.deepEqual(
+      deriveSkillEditability({ source: 'plugin', filePath: '' }),
+      { editable: false, readOnlyReason: 'plugin' },
+    );
+  });
+
   it('cwd argument is ignored for non-project sources', () => {
-    // Even though `outsideFile` is "outside" the cwd, a plugin skill
+    // Even though `outsideFile` is "outside" the cwd, a global skill
     // backed by a writable file is still editable — cwd is only enforced
     // for source === "project".
     const r = deriveSkillEditability(
-      { source: 'plugin', filePath: outsideFile },
+      { source: 'global', filePath: outsideFile },
       path.join(tmpRoot, 'workspace'),
     );
     assert.deepEqual(r, { editable: true });

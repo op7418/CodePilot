@@ -48,6 +48,7 @@ import {
   McpServerEditorForm,
   type McpServerEditorFormHandle,
 } from "./McpServerEditorForm";
+import { getLocalizedMcpStatusPill, type NativeMcpMetricsDto } from "./McpServerList";
 
 export interface McpRuntimeStatusForDetail {
   name: string;
@@ -60,8 +61,10 @@ interface McpServerDetailDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   name: string | null;
-  server: MCPServer | null;
+  server: (MCPServer & { _source?: string }) | null;
+  initialMode?: "detail" | "edit";
   runtime?: McpRuntimeStatusForDetail | null;
+  nativeMetric?: NativeMcpMetricsDto | null;
   onSave: (name: string, server: MCPServer) => void;
   onDelete: (name: string) => void;
 }
@@ -79,46 +82,31 @@ function getTransportInfo(server: MCPServer | null): { label: string; iconKind: 
   }
 }
 
-function getStatusPill(status: McpRuntimeStatusForDetail["status"]) {
-  switch (status) {
-    case "connected":
-      return { label: "Connected", tone: "bg-status-success-muted text-status-success-foreground", dot: "bg-status-success-foreground" };
-    case "failed":
-      return { label: "Failed", tone: "bg-status-error-muted text-status-error-foreground", dot: "bg-status-error-foreground" };
-    case "needs-auth":
-      return { label: "Auth Required", tone: "bg-status-warning-muted text-status-warning-foreground", dot: "bg-status-warning-foreground" };
-    case "pending":
-      return { label: "Pending", tone: "bg-primary/10 text-primary", dot: "bg-primary" };
-    case "disabled":
-      return { label: "Disabled", tone: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" };
-    default:
-      return null;
-  }
-}
-
 export function McpServerDetailDialog({
   open,
   onOpenChange,
   name,
   server,
+  initialMode = "detail",
   runtime,
+  nativeMetric,
   onSave,
   onDelete,
 }: McpServerDetailDialogProps) {
   const { t } = useTranslation();
-  const [mode, setMode] = useState<"detail" | "edit">("detail");
+  const [mode, setMode] = useState<"detail" | "edit">(initialMode);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [openCount, setOpenCount] = useState(0);
   const formRef = useRef<McpServerEditorFormHandle>(null);
 
-  // Reset to detail view every time the dialog opens with a new server.
+  // Reset to initialMode every time the dialog opens with a new server.
   /* eslint-disable react-hooks/set-state-in-effect -- intentional: re-seed mode + form on open */
   useEffect(() => {
     if (open) {
-      setMode("detail");
+      setMode(initialMode);
       setOpenCount((n) => n + 1);
     }
-  }, [open, name]);
+  }, [open, name, initialMode]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   if (!name || !server) {
@@ -130,9 +118,10 @@ export function McpServerDetailDialog({
   }
 
   const transport = getTransportInfo(server);
-  const statusPill = runtime ? getStatusPill(runtime.status) : null;
-  const toolCount = runtime?.tools?.length ?? 0;
+  const statusPill = runtime ? getLocalizedMcpStatusPill(runtime.status, t) : null;
+  const toolCount = runtime?.tools?.length ?? nativeMetric?.tools ?? 0;
   const isDisabled = server.enabled === false;
+  const isProjectReadOnly = server._source === "project";
   const commandLine = server.url
     ? server.url
     : `${server.command || ""} ${server.args?.join(" ") || ""}`.trim();
@@ -201,6 +190,11 @@ export function McpServerDetailDialog({
               <p className="text-xs font-mono text-muted-foreground leading-relaxed break-all rounded-md bg-muted/40 px-3 py-2">
                 {commandLine}
               </p>
+              <p className="text-[11px] text-muted-foreground mt-2">
+                {nativeMetric?.lastConnectMs !== undefined
+                  ? `${t("plugins.metrics.connectMs" as TranslationKey, { ms: nativeMetric.lastConnectMs })}（${t("plugins.metrics.connectMsTooltip" as TranslationKey)}）`
+                  : t("plugins.metrics.latencyUnsupported" as TranslationKey)}
+              </p>
             </section>
 
             <section>
@@ -250,13 +244,21 @@ export function McpServerDetailDialog({
               <Button
                 variant="ghost"
                 size="sm"
-                className="gap-1.5 text-destructive hover:text-destructive hover:bg-destructive/10"
+                disabled={isProjectReadOnly}
+                title={isProjectReadOnly ? t("mcp.readOnlyReason.project" as TranslationKey) : undefined}
+                className="gap-1.5 text-destructive hover:text-destructive hover:bg-destructive/10 disabled:opacity-50"
                 onClick={() => setConfirmDeleteOpen(true)}
               >
                 <CodePilotIcon name="delete" size="sm" aria-hidden />
                 {t("common.delete")}
               </Button>
-              <Button size="sm" className="gap-1.5" onClick={() => setMode("edit")}>
+              <Button
+                size="sm"
+                className="gap-1.5"
+                disabled={isProjectReadOnly}
+                title={isProjectReadOnly ? t("mcp.readOnlyReason.project" as TranslationKey) : undefined}
+                onClick={() => setMode("edit")}
+              >
                 <CodePilotIcon name="edit" size="sm" aria-hidden />
                 {t("common.edit")}
               </Button>

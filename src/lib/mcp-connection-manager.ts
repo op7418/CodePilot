@@ -30,6 +30,8 @@ interface McpConnection {
   status: 'connected' | 'connecting' | 'failed' | 'disabled';
   error?: string;
   failedAt?: number;
+  lastConnectMs?: number;
+  connectedAt?: number;
 }
 
 interface McpTestOverrides {
@@ -136,6 +138,7 @@ export async function connectServer(name: string, config: MCPServerConfig): Prom
 
   let client: McpClient | null = null;
   let transport: Transport | null = null;
+  const connectStartedAt = now();
   try {
     if (testOverrides.createClient) {
       client = testOverrides.createClient(name);
@@ -161,6 +164,9 @@ export async function connectServer(name: string, config: MCPServerConfig): Prom
       inputSchema: (t.inputSchema as Record<string, unknown>) || { type: 'object', properties: {} },
     }));
 
+    const finishedAt = now();
+    conn.lastConnectMs = Math.max(0, finishedAt - connectStartedAt);
+    conn.connectedAt = finishedAt;
     conn.status = 'connected';
   } catch (err) {
     conn.client = null;
@@ -221,15 +227,73 @@ export function getAllMcpTools(): McpToolDefinition[] {
   return tools;
 }
 
+const CHARS_PER_TOKEN = 4;
+
+/**
+ * Estimate context tokens occupied by an MCP server's tool definitions
+ * using the same ~4 chars/token heuristic as auto-invoke-accounting.
+ */
+export function estimateMcpToolsTokens(
+  tools: ReadonlyArray<Pick<McpToolDefinition, 'originalName' | 'description' | 'inputSchema'>>,
+): number {
+  if (tools.length === 0) return 0;
+  let bytes = 0;
+  for (const t of tools) {
+    try {
+      bytes += JSON.stringify({
+        name: t.originalName,
+        description: t.description,
+        inputSchema: t.inputSchema,
+      }).length;
+    } catch {
+      bytes += t.originalName.length + t.description.length;
+    }
+  }
+  return Math.ceil(bytes / CHARS_PER_TOKEN);
+}
+
+export interface NativeMcpServerMetrics {
+  status: 'connected' | 'connecting' | 'failed' | 'disabled';
+  tools: number;
+  toolNames: string[];
+  /** Measured end-to-end connect + listTools duration in milliseconds (CodePilot Runtime only). */
+  lastConnectMs?: number;
+  connectedAt?: number;
+  /** Estimated context token footprint of this server's tool definitions. */
+  estimatedTokens?: number;
+  error?: string;
+}
+
 /**
  * Get the status of all configured servers.
  */
-export function getMcpStatus(): Record<string, { status: string; tools: number; error?: string }> {
-  const result: Record<string, { status: string; tools: number; error?: string }> = {};
+export function getMcpStatus(): Record<string, { status: string; tools: number; error?: string; lastConnectMs?: number }> {
+  const result: Record<string, { status: string; tools: number; error?: string; lastConnectMs?: number }> = {};
   for (const [name, conn] of connections) {
     result[name] = {
       status: conn.status,
       tools: conn.tools.length,
+      ...(conn.lastConnectMs !== undefined ? { lastConnectMs: conn.lastConnectMs } : {}),
+      ...(conn.error ? { error: conn.error } : {}),
+    };
+  }
+  return result;
+}
+
+/**
+ * Get measured connection latency, discovered tool counts, and estimated
+ * tool-definition token footprints for all Native Runtime MCP servers.
+ */
+export function getMcpConnectionMetrics(): Record<string, NativeMcpServerMetrics> {
+  const result: Record<string, NativeMcpServerMetrics> = {};
+  for (const [name, conn] of connections) {
+    result[name] = {
+      status: conn.status,
+      tools: conn.tools.length,
+      toolNames: conn.tools.map((t) => t.originalName),
+      ...(conn.lastConnectMs !== undefined ? { lastConnectMs: conn.lastConnectMs } : {}),
+      ...(conn.connectedAt !== undefined ? { connectedAt: conn.connectedAt } : {}),
+      ...(conn.tools.length > 0 ? { estimatedTokens: estimateMcpToolsTokens(conn.tools) } : {}),
       ...(conn.error ? { error: conn.error } : {}),
     };
   }

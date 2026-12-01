@@ -6,7 +6,27 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { List, SpinnerGap } from "@/components/ui/icon";
 import { CodePilotIcon } from "@/components/ui/semantic-icon";
-import { McpServerList, type McpRuntimeStatus } from "@/components/plugins/McpServerList";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  McpServerList,
+  getLocalizedMcpStatusPill,
+  type McpRuntimeStatus,
+  type NativeMcpMetricsDto,
+} from "@/components/plugins/McpServerList";
+import {
+  matchesExtensionRuntimeFilter,
+  type ExtensionRuntimeFilter,
+  type RuntimeInjectionMatrixDto,
+} from "@/components/plugins/ExtensionRuntimeRow";
 import { McpServerEditor } from "@/components/plugins/McpServerEditor";
 import { McpServerDetailDialog } from "@/components/plugins/McpServerDetailDialog";
 import { ConfigEditor } from "@/components/plugins/ConfigEditor";
@@ -46,6 +66,7 @@ interface McpManagerProps {
    * Empty string = show everything.
    */
   search?: string;
+  runtimeFilter?: ExtensionRuntimeFilter;
 }
 
 export interface McpManagerHandle {
@@ -57,11 +78,16 @@ export interface McpManagerHandle {
 }
 
 export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function McpManager(
-  { variant = "standalone", onCountChange, search = "" },
+  { variant = "standalone", onCountChange, search = "", runtimeFilter = "all" },
   ref,
 ) {
   const { t } = useTranslation();
   const [servers, setServers] = useState<Record<string, MCPServerWithSource>>({});
+  const [matrices, setMatrices] = useState<Record<string, RuntimeInjectionMatrixDto>>({});
+  const [builtinMatrices, setBuiltinMatrices] = useState<Record<string, RuntimeInjectionMatrixDto>>({});
+  const [nativeMetrics, setNativeMetrics] = useState<Record<string, NativeMcpMetricsDto>>({});
+  const [recentCallsByServer, setRecentCallsByServer] = useState<Record<string, number>>({});
+  const [recentTurnsSampled, setRecentTurnsSampled] = useState(20);
   const [loading, setLoading] = useState(true);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingName, setEditingName] = useState<string | undefined>();
@@ -72,19 +98,18 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
   const [runtimeLoading, setRuntimeLoading] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
-  // Detail dialog (card click) — shared by built-in cards (read-only)
-  // and user-installed cards (read + edit + delete in same dialog).
+  // Detail dialog (card click) — shared by user-installed cards (read + edit + delete).
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailName, setDetailName] = useState<string | null>(null);
-  const [detailServer, setDetailServer] = useState<MCPServer | null>(null);
-  // Reflect the JSON-tab PUT in flight so the ConfigEditor SaveButton
-  // can render the saving state instead of silently letting users
-  // double-click and fire multiple requests.
+  const [detailServer, setDetailServer] = useState<MCPServerWithSource | null>(null);
+  const [detailInitialMode, setDetailInitialMode] = useState<"detail" | "edit">("detail");
+  const [deleteTargetName, setDeleteTargetName] = useState<string | null>(null);
   const [jsonSaving, setJsonSaving] = useState(false);
 
-  function handleOpenDetail(name: string, server: MCPServer) {
+  function handleOpenDetail(name: string, server: MCPServerWithSource, initialMode: "detail" | "edit" = "detail") {
     setDetailName(name);
     setDetailServer(server);
+    setDetailInitialMode(initialMode);
     setDetailOpen(true);
   }
 
@@ -95,6 +120,11 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
       const data = await res.json();
       if (data.mcpServers) {
         setServers(data.mcpServers);
+        if (data.matrices) setMatrices(data.matrices);
+        if (data.builtinMatrices) setBuiltinMatrices(data.builtinMatrices);
+        if (data.nativeMetrics) setNativeMetrics(data.nativeMetrics);
+        if (data.recentCallsByServer) setRecentCallsByServer(data.recentCallsByServer);
+        if (typeof data.recentTurnsSampled === "number") setRecentTurnsSampled(data.recentTurnsSampled);
       } else if (data.error) {
         setError(data.error);
       }
@@ -219,6 +249,7 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
       if (!res.ok) {
         throw new Error(`Server returned ${res.status}`);
       }
+      await fetchServers();
     } catch (err) {
       console.error('Failed to toggle MCP server:', err);
       // Revert on failure
@@ -285,18 +316,6 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
 
   const serverCount = Object.keys(servers).length;
 
-  // Report total visible count to the host page so the unified
-  // ExtensionsPage filter pill can render "MCP (N)". The number sums
-  // built-in catalog + user-installed servers — matches what the user
-  // sees as 内置 (7) + 已安装 (N), and aligns with Skills count
-  // (which already includes read-only plugin/sdk groups). Suppressed
-  // while still loading so a cold mount doesn't briefly ship 7 then
-  // bump to 7+N once installed servers fetch.
-  useEffect(() => {
-    if (loading) return;
-    onCountChange?.(BUILTIN_MCP_CATALOG.length + serverCount);
-  }, [serverCount, loading, onCountChange]);
-
   // Imperative API for ExtensionsPage's create dropdown + JSON dialog
   // post-save refresh. Exposed via forwardRef so the parent can trigger
   // add-server / re-fetch the server list without us rendering our own
@@ -319,10 +338,19 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
   // a debugging surface, not part of the "browse" list.
   const query = search.trim().toLowerCase();
   const filteredServers = useMemo(() => {
-    if (!query) return servers;
     const out: Record<string, MCPServerWithSource> = {};
     for (const [name, server] of Object.entries(servers)) {
-      if (name.toLowerCase().includes(query)) { out[name] = server; continue; }
+      if (runtimeFilter !== "all" && !matchesExtensionRuntimeFilter(matrices[name], runtimeFilter)) {
+        continue;
+      }
+      if (!query) {
+        out[name] = server;
+        continue;
+      }
+      if (name.toLowerCase().includes(query)) {
+        out[name] = server;
+        continue;
+      }
       const command = (server as { command?: string }).command;
       const url = (server as { url?: string }).url;
       if ((command && command.toLowerCase().includes(query)) ||
@@ -331,8 +359,24 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
       }
     }
     return out;
-  }, [servers, query]);
+  }, [servers, matrices, runtimeFilter, query]);
   const filteredServerCount = Object.keys(filteredServers).length;
+
+  const visibleBuiltinCount = useMemo(() => {
+    return BUILTIN_MCP_CATALOG.filter((entry) => {
+      if (runtimeFilter !== "all" && !matchesExtensionRuntimeFilter(builtinMatrices[entry.name], runtimeFilter)) {
+        return false;
+      }
+      if (!query) return true;
+      const description = t(entry.descriptionKey as TranslationKey).toLowerCase();
+      return entry.name.toLowerCase().includes(query) || description.includes(query);
+    }).length;
+  }, [builtinMatrices, runtimeFilter, query, t]);
+
+  useEffect(() => {
+    if (loading) return;
+    onCountChange?.(visibleBuiltinCount + filteredServerCount);
+  }, [visibleBuiltinCount, filteredServerCount, loading, onCountChange]);
 
   // Body shared by both variants — built-in catalog + installed list +
   // runtime status. Kept in a named const so the standalone branch can
@@ -346,30 +390,19 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
           </div>
         )}
 
-        <BuiltInMcpSection search={search} />
+        <BuiltInMcpSection
+          search={search}
+          runtimeFilter={runtimeFilter}
+          builtinMatrices={builtinMatrices}
+        />
 
-        {/* When a search filters EVERY catalog row AND every installed
-            server out, render a single empty-state line. We mirror
-            BuiltInMcpSection's match check (name + i18n description)
-            so the empty state only appears when truly nothing
-            matches — not just when one section is empty. */}
-        {query && !loading && filteredServerCount === 0 && (() => {
-          const builtinMatches = BUILTIN_MCP_CATALOG.some((entry) => {
-            const description = t(entry.descriptionKey as TranslationKey).toLowerCase();
-            return entry.name.toLowerCase().includes(query) || description.includes(query);
-          });
-          if (builtinMatches) return null;
-          return (
-            <p className="text-sm text-muted-foreground py-8 text-center">
-              {t('plugins.search.noResults' as TranslationKey)}
-            </p>
-          );
-        })()}
+        {(query || runtimeFilter !== "all") && !loading && filteredServerCount === 0 && visibleBuiltinCount === 0 && (
+          <p className="text-sm text-muted-foreground py-8 text-center">
+            {t('plugins.search.noResults' as TranslationKey)}
+          </p>
+        )}
 
-        {/* Hide the 已安装 section entirely when a search filters
-            everything out — otherwise an empty header sits above the
-            runtime status block and reads as broken. */}
-        {(filteredServerCount > 0 || (!query && !loading)) && (
+        {(filteredServerCount > 0 || (!query && runtimeFilter === "all" && !loading)) && (
           <>
             <header className="mb-3">
               <div className="flex items-center gap-2">
@@ -379,7 +412,7 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
                 </h4>
                 <span className="text-xs text-muted-foreground">
                   ({filteredServerCount}
-                  {query && filteredServerCount !== serverCount ? ` / ${serverCount}` : ""}
+                  {(query || runtimeFilter !== "all") && filteredServerCount !== serverCount ? ` / ${serverCount}` : ""}
                   )
                 </span>
               </div>
@@ -396,7 +429,12 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
             ) : (
               <McpServerList
                 servers={filteredServers}
+                matrices={matrices}
+                nativeMetrics={nativeMetrics}
+                recentCallsByServer={recentCallsByServer}
+                recentTurnsSampled={recentTurnsSampled}
                 onOpenDetail={handleOpenDetail}
+                onRequestDelete={(name) => setDeleteTargetName(name)}
                 onToggleEnabled={handlePersistentToggle}
                 runtimeStatus={runtimeStatus}
                 activeSessionId={activeSessionId || undefined}
@@ -426,7 +464,7 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
 
           {!activeSessionId ? (
             <p className="text-xs text-muted-foreground py-4 text-center">
-              {t('mcp.noActiveSession' as TranslationKey)}
+              {t('mcp.status.noActiveSession' as TranslationKey)}
             </p>
           ) : runtimeStatus.length === 0 ? (
             <p className="text-xs text-muted-foreground py-4 text-center">
@@ -434,36 +472,68 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
             </p>
           ) : (
             <div className="space-y-1.5">
-              {runtimeStatus.map((s) => (
-                <div key={s.name} className="flex items-center justify-between py-1.5 px-2 rounded-md bg-muted/30">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className={`h-2 w-2 rounded-full shrink-0 ${
-                      s.status === 'connected' ? 'bg-status-success' :
-                      s.status === 'failed' ? 'bg-status-error' :
-                      s.status === 'pending' ? 'bg-primary' :
-                      s.status === 'disabled' ? 'bg-gray-400' :
-                      'bg-status-warning'
-                    }`} />
-                    <span className="text-xs font-medium truncate">{s.name}</span>
+              {runtimeStatus.map((s) => {
+                const pill = getLocalizedMcpStatusPill(s.status, t);
+                return (
+                  <div key={s.name} className="flex items-center justify-between py-1.5 px-2 rounded-md bg-muted/30">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`h-2 w-2 rounded-full shrink-0 ${
+                        s.status === 'connected' ? 'bg-status-success' :
+                        s.status === 'failed' ? 'bg-status-error' :
+                        s.status === 'pending' ? 'bg-primary' :
+                        s.status === 'disabled' ? 'bg-muted-foreground' :
+                        'bg-status-warning'
+                      }`} />
+                      <span className="text-xs font-medium truncate">{s.name}</span>
+                    </div>
+                    <Badge variant="outline" className="text-[10px] shrink-0">
+                      {pill ? pill.label : s.status}
+                    </Badge>
                   </div>
-                  <Badge variant="outline" className="text-[10px] shrink-0">
-                    {s.status}
-                  </Badge>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
       </>
     ),
-    // Re-render whenever any of the surfaces below change. We intentionally
-    // skip `t` (locale-pinned) and the handler refs (stable enough).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [error, filteredServers, loading, runtimeStatus, activeSessionId, runtimeLoading, serverCount, filteredServerCount, search, query],
+    [error, filteredServers, loading, runtimeStatus, activeSessionId, runtimeLoading, serverCount, filteredServerCount, visibleBuiltinCount, search, query, runtimeFilter, matrices, builtinMatrices, nativeMetrics, recentCallsByServer, recentTurnsSampled],
+  );
+
+  const deleteConfirmTitle = deleteTargetName
+    ? t("mcp.detail.deleteConfirm.title" as TranslationKey).replace("{name}", deleteTargetName)
+    : "";
+  const deleteConfirmDesc = deleteTargetName
+    ? t("mcp.detail.deleteConfirm.description" as TranslationKey).replace(/\{name\}/g, deleteTargetName)
+    : "";
+
+  const cardDeleteDialog = (
+    <AlertDialog open={!!deleteTargetName} onOpenChange={(open) => { if (!open) setDeleteTargetName(null); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{deleteConfirmTitle}</AlertDialogTitle>
+          <AlertDialogDescription>{deleteConfirmDesc}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            className="bg-destructive text-white hover:bg-destructive/90"
+            onClick={() => {
+              if (deleteTargetName) {
+                void handleDelete(deleteTargetName);
+                setDeleteTargetName(null);
+              }
+            }}
+          >
+            {t("common.delete")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 
   if (isEmbedded) {
-    // No header / no list-vs-json tabs / no add button — ExtensionsPage owns those.
     return (
       <>
         {bodyContent}
@@ -479,10 +549,13 @@ export const McpManager = forwardRef<McpManagerHandle, McpManagerProps>(function
           onOpenChange={setDetailOpen}
           name={detailName}
           server={detailServer}
+          initialMode={detailInitialMode}
           runtime={detailName ? runtimeStatus.find((s) => s.name === detailName) ?? null : null}
+          nativeMetric={detailName ? nativeMetrics[detailName] ?? null : null}
           onSave={(name, server) => persistSave(name, name, server)}
           onDelete={handleDelete}
         />
+        {cardDeleteDialog}
       </>
     );
   }

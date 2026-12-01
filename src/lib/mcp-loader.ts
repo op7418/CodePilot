@@ -136,6 +136,45 @@ export function loadAllMcpServers(): Record<string, MCPServerConfig> | undefined
 }
 
 /**
+ * Return the names of all MCP servers persistently disabled in `~/.claude.json`,
+ * `~/.claude/settings.json`, or `<projectCwd>/.mcp.json` (with `mcpServerOverrides`
+ * applied). Used by Claude Code Runtime (`deniedMcpServers` / `disabledMcpjsonServers`)
+ * and the Runtime Injection Matrix so disabled MCP servers are genuinely excluded
+ * across runtimes without moving or rewriting user files.
+ */
+export function loadDisabledMcpServerNames(projectCwd?: string): string[] {
+  try {
+    const userConfig = readJson(path.join(os.homedir(), '.claude.json'));
+    const settings = readJson(path.join(os.homedir(), '.claude', 'settings.json'));
+    const cwdPath = projectCwd || process.cwd();
+    const projectMcp = readJson(path.join(cwdPath, '.mcp.json'));
+
+    const merged: Record<string, MCPServerConfig> = {
+      ...((projectMcp.mcpServers || {}) as Record<string, MCPServerConfig>),
+      ...((userConfig.mcpServers || {}) as Record<string, MCPServerConfig>),
+      ...((settings.mcpServers || {}) as Record<string, MCPServerConfig>),
+    };
+
+    const settingsOverrides = (settings.mcpServerOverrides || {}) as Record<string, { enabled?: boolean }>;
+    for (const [name, override] of Object.entries(settingsOverrides)) {
+      if (merged[name] && override.enabled !== undefined) {
+        merged[name] = { ...merged[name], enabled: override.enabled };
+      }
+    }
+
+    const disabled: string[] = [];
+    for (const [name, server] of Object.entries(merged)) {
+      if (server.enabled === false) {
+        disabled.push(name);
+      }
+    }
+    return disabled.sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Load MCP servers from a SPECIFIC project's `.mcp.json` file.
  *
  * Used to compensate for `settingSources: ['user']` on DB-provider requests

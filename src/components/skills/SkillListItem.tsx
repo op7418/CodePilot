@@ -13,8 +13,10 @@ import { useState } from "react";
 import { useTranslation } from "@/hooks/useTranslation";
 import type { TranslationKey } from "@/i18n";
 
+import type { RuntimeInjectionMatrixDto } from "@/components/plugins/ExtensionRuntimeRow";
+
 export type SkillSource = "global" | "project" | "plugin" | "installed" | "sdk";
-export type SkillReadOnlyReason = "sdk" | "file_not_writable" | "out_of_cwd";
+export type SkillReadOnlyReason = "sdk" | "plugin" | "file_not_writable" | "out_of_cwd";
 
 export interface SkillItem {
   name: string;
@@ -34,6 +36,14 @@ export interface SkillItem {
   readOnlyReason?: SkillReadOnlyReason;
   /** Whether this plugin skill is loaded for the current session. */
   loaded?: boolean;
+  /** Persistent CodePilot enable/disable state (takes effect in CodePilot Runtime). */
+  enabled?: boolean;
+  /** Estimated description token footprint (labeled estimated in UI). */
+  estimatedTokens?: number;
+  /** Invocations counted across the most recent N assistant turns. */
+  recentCalls?: number;
+  /** Per-runtime injection matrix derived from real loaders. */
+  matrix?: RuntimeInjectionMatrixDto;
 }
 
 interface SkillListItemProps {

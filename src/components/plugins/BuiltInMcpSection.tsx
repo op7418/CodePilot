@@ -25,6 +25,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { CodePilotIcon } from "@/components/ui/semantic-icon";
+import { Switch } from "@/components/ui/switch";
+import {
+  ExtensionCardMenu,
+  ExtensionRuntimeMatrixRow,
+  matchesExtensionRuntimeFilter,
+  type ExtensionRuntimeFilter,
+  type RuntimeInjectionMatrixDto,
+} from "@/components/plugins/ExtensionRuntimeRow";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/hooks/useTranslation";
 import type { TranslationKey } from "@/i18n";
@@ -54,19 +62,27 @@ const TRIGGER_DOT_TONE: Record<BuiltInMcpTriggerCondition, string> = {
   keyword: "bg-muted-foreground",
 };
 
-export function BuiltInMcpSection({ search = "" }: { search?: string }) {
+export function BuiltInMcpSection({
+  search = "",
+  runtimeFilter = "all",
+  builtinMatrices,
+}: {
+  search?: string;
+  runtimeFilter?: ExtensionRuntimeFilter;
+  builtinMatrices?: Record<string, RuntimeInjectionMatrixDto>;
+}) {
   const { t } = useTranslation();
   const [openEntry, setOpenEntry] = useState<BuiltInMcpEntry | null>(null);
 
-  // Free-text filter against name + (translated) description so the
-  // global ExtensionsPage search box can scope to MCP rows.
   const query = search.trim().toLowerCase();
-  const visible = query
-    ? BUILTIN_MCP_CATALOG.filter((entry) => {
-        const description = t(entry.descriptionKey as TranslationKey).toLowerCase();
-        return entry.name.toLowerCase().includes(query) || description.includes(query);
-      })
-    : BUILTIN_MCP_CATALOG;
+  const visible = BUILTIN_MCP_CATALOG.filter((entry) => {
+    if (runtimeFilter !== "all" && builtinMatrices && !matchesExtensionRuntimeFilter(builtinMatrices[entry.name], runtimeFilter)) {
+      return false;
+    }
+    if (!query) return true;
+    const description = t(entry.descriptionKey as TranslationKey).toLowerCase();
+    return entry.name.toLowerCase().includes(query) || description.includes(query);
+  });
 
   // When the filter hides every built-in row, swallow the whole
   // section — no header, no dialog mount — so the search result
@@ -109,6 +125,7 @@ export function BuiltInMcpSection({ search = "" }: { search?: string }) {
           <BuiltInMcpCard
             key={entry.name}
             entry={entry}
+            matrix={builtinMatrices?.[entry.name]}
             onOpenDetail={() => setOpenEntry(entry)}
           />
         ))}
@@ -124,12 +141,15 @@ export function BuiltInMcpSection({ search = "" }: { search?: string }) {
 
 function BuiltInMcpCard({
   entry,
+  matrix,
   onOpenDetail,
 }: {
   entry: BuiltInMcpEntry;
+  matrix?: RuntimeInjectionMatrixDto;
   onOpenDetail: () => void;
 }) {
   const { t } = useTranslation();
+  const builtInReadOnlyReason = t("mcp.readOnlyReason.builtin" as TranslationKey);
   return (
     <div
       role="button"
@@ -142,18 +162,23 @@ function BuiltInMcpCard({
         }
       }}
       aria-label={`${entry.name} — ${t(entry.descriptionKey as TranslationKey)}`}
-      // Canonical settings card: rounded-lg + soft border + p-5, no shadow.
-      // Adds cursor + hover/focus affordances for the click-to-open detail.
-      // Clickable cards (open detail dialog) get a subtle hover wash so
-      // the affordance is visible. Non-clickable cards (external MCP
-      // server list) intentionally stay flat — see McpServerList.tsx.
-      className="rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="rounded-lg bg-card border border-border/50 p-5 cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring flex flex-col gap-2"
     >
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-sm font-medium font-mono">{entry.name}</span>
+      {/* Row 1: disabled switch + name + trigger pill + kebab menu */}
+      <div className="flex items-center gap-2">
+        <Switch
+          size="sm"
+          checked
+          disabled
+          onClick={(e) => e.stopPropagation()}
+          title={builtInReadOnlyReason}
+        />
+        <span className="text-sm font-medium font-mono truncate min-w-0 flex-1">
+          {entry.name}
+        </span>
         <span
           className={cn(
-            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium",
+            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
             TRIGGER_TONE[entry.triggerCondition],
           )}
         >
@@ -165,13 +190,23 @@ function BuiltInMcpCard({
           />
           {t(TRIGGER_LABEL_KEY[entry.triggerCondition])}
         </span>
-        <span className="text-[10px] text-muted-foreground">
-          {entry.toolNames.length}{" "}
-          {t("mcp.builtin.toolCount" as TranslationKey)}
-        </span>
+        <ExtensionCardMenu
+          onDetail={onOpenDetail}
+          deleteDisabledReason={builtInReadOnlyReason}
+        />
       </div>
-      <p className="text-xs text-muted-foreground mt-2 leading-relaxed">
+
+      {/* Row 2: Description */}
+      <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
         {t(entry.descriptionKey as TranslationKey)}
+      </p>
+
+      {/* Row 3: 3-runtime injection dots */}
+      <ExtensionRuntimeMatrixRow matrix={matrix} className="mt-0.5" />
+
+      {/* Row 4: Tool count */}
+      <p className="text-[11px] text-muted-foreground tabular-nums">
+        {t("mcp.toolCount" as TranslationKey, { count: entry.toolNames.length })}
       </p>
     </div>
   );

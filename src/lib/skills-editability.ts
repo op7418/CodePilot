@@ -10,7 +10,7 @@ import fs from "fs";
 import path from "path";
 
 export type SkillSource = "global" | "project" | "plugin" | "installed" | "sdk";
-export type SkillReadOnlyReason = "sdk" | "file_not_writable" | "out_of_cwd";
+export type SkillReadOnlyReason = "sdk" | "plugin" | "file_not_writable" | "out_of_cwd";
 
 export interface SkillEditabilityInput {
   source: SkillSource;
@@ -43,6 +43,10 @@ export function deriveSkillEditability(
 ): SkillEditabilityResult {
   if (skill.source === "sdk") {
     return { editable: false, readOnlyReason: "sdk" };
+  }
+
+  if (skill.source === "plugin") {
+    return { editable: false, readOnlyReason: "plugin" };
   }
 
   if (skill.source === "project") {

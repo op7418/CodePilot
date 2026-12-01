@@ -1278,6 +1278,37 @@ export function streamClaudeSdk(options: ClaudeStreamOptions): ReadableStream<st
           }
         }
 
+        // Enforce CodePilot MCP disable toggles in Claude Code SDK sessions via
+        // `settings.deniedMcpServers` / `disabledMcpjsonServers` (flag settings
+        // layer) so turning off an MCP server in the UI genuinely stops Claude
+        // Code from loading it without deleting or rewriting user config files.
+        if (!isHeartbeatMode) {
+          const { loadDisabledMcpServerNames } = await import('@/lib/mcp-loader');
+          const disabledMcps = loadDisabledMcpServerNames(resolvedWorkingDirectory.path);
+          if (disabledMcps.length > 0) {
+            const existingSettings =
+              typeof queryOptions.settings === 'object' && queryOptions.settings !== null
+                ? queryOptions.settings
+                : {};
+            const existingDenied = Array.isArray(existingSettings.deniedMcpServers)
+              ? existingSettings.deniedMcpServers
+              : [];
+            const existingDisabledProject = Array.isArray(existingSettings.disabledMcpjsonServers)
+              ? existingSettings.disabledMcpjsonServers
+              : [];
+            queryOptions.settings = {
+              ...existingSettings,
+              deniedMcpServers: [
+                ...existingDenied,
+                ...disabledMcps.map((serverName) => ({ serverName })),
+              ],
+              disabledMcpjsonServers: Array.from(
+                new Set([...existingDisabledProject, ...disabledMcps]),
+              ),
+            };
+          }
+        }
+
         // Model-specific delegation is a CodePilot-managed child subprocess.
         // This is the truthful provider-switching path; Claude's built-in
         // Agent/Task tool cannot change the parent subprocess endpoint.
