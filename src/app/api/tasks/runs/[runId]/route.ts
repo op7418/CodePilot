@@ -45,13 +45,14 @@ export async function PATCH(
     }
     updateTaskRunLog(runId, { status: 'cancelled' });
 
-    // Un-pause the parent task so the scheduler resumes considering
-    // it. If the task wasn't paused (rare — agent might have failed
-    // to set status='paused' on the way to waiting_for_permission)
-    // this is a no-op.
+    // Un-pause the parent task and clear any lingering `last_status='running'`
+    // so the scheduler resumes considering it and app updates aren't blocked.
     const task = getScheduledTask(run.task_id);
-    if (task && task.status === 'paused') {
-      updateScheduledTask(task.id, { status: 'active' });
+    if (task && (task.status === 'paused' || task.last_status === 'running')) {
+      updateScheduledTask(task.id, {
+        ...(task.status === 'paused' ? { status: 'active' } : {}),
+        ...(task.last_status === 'running' ? { last_status: 'skipped' } : {}),
+      });
     }
     return NextResponse.json({ ok: true, status: 'cancelled' });
   } catch (e) {

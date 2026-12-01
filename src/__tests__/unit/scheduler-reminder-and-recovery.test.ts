@@ -303,4 +303,136 @@ describe('scheduler — stale running recovery', () => {
       'no run-row should remain in `running` after stale recovery',
     );
   });
+
+  it('ensureSchedulerRunning immediately recovers recent (<30m) orphan running rows not in inFlight', async () => {
+    const db = await import('../../lib/db');
+    db.removeHeartbeatTask();
+    const oneMinuteAgo = new Date(Date.now() - 60_000).toISOString();
+    const task = db.createScheduledTask({
+      name: 'Recent orphan heartbeat',
+      prompt: 'Heartbeat',
+      kind: 'ai_task',
+      source: 'assistant_heartbeat',
+      schedule_type: 'cron',
+      schedule_value: '0 */6 * * *',
+      next_run: oneMinuteAgo,
+      consecutive_errors: 0,
+      status: 'active',
+      priority: 'normal',
+      notify_on_complete: 1,
+      permanent: 1,
+    });
+
+    db.getDb()
+      .prepare(
+        "UPDATE scheduled_tasks SET last_status = 'running', updated_at = datetime('now') WHERE id = ?",
+      )
+      .run(task.id);
+    db.insertTaskRunLog({ task_id: task.id, status: 'running' });
+
+    const { ensureSchedulerRunning, stopScheduler } = await import('../../lib/task-scheduler');
+    ensureSchedulerRunning();
+    await new Promise((r) => setTimeout(r, 100));
+    stopScheduler();
+
+    const refreshed = db.getScheduledTask(task.id);
+    assert.ok(refreshed);
+    assert.equal(refreshed!.last_status, 'error');
+    assert.equal(
+      db.listTaskRunLogs(task.id).filter((r) => r.status === 'running').length,
+      0,
+    );
+  });
+});
+
+describe('scheduler — fresh heartbeat skip does not strand running status', () => {
+  it('dispatchDueTasks defers fresh heartbeat before locking so last_status and run logs never stick in running', async () => {
+    const db = await import('../../lib/db');
+    db.removeHeartbeatTask();
+    const { dispatchDueTasks } = await import('../../lib/task-scheduler');
+
+    const fiveHoursAgo = new Date(Date.now() - 5 * 3_600_000).toISOString();
+    const pastDue = new Date(Date.now() - 60_000).toISOString();
+    const task = db.createScheduledTask({
+      name: 'Assistant heartbeat',
+      prompt: 'Heartbeat check',
+      kind: 'ai_task',
+      source: 'assistant_heartbeat',
+      schedule_type: 'cron',
+      schedule_value: '0 */6 * * *',
+      next_run: pastDue,
+      consecutive_errors: 0,
+      status: 'active',
+      priority: 'normal',
+      notify_on_complete: 1,
+      permanent: 1,
+    });
+    db.updateScheduledTask(task.id, {
+      last_run: fiveHoursAgo,
+      last_status: 'skipped',
+    });
+
+    const started = await dispatchDueTasks(db.getDueTasks());
+    assert.deepEqual(started, [], 'fresh heartbeat must be deferred without consuming a dispatch slot');
+
+    const after = db.getScheduledTask(task.id);
+    assert.ok(after);
+    assert.equal(after!.last_status, 'skipped', 'deferred heartbeat must NOT be left in running');
+    assert.equal(
+      after!.next_run,
+      new Date(new Date(fiveHoursAgo).getTime() + 6 * 3_600_000).toISOString(),
+      'next_run must advance to last_run + interval',
+    );
+    assert.equal(
+      db.listTaskRunLogs(task.id).length,
+      0,
+      'deferred heartbeat must not create a phantom running row in task_run_logs',
+    );
+    assert.equal(
+      db.listScheduledTasks().some((t) => t.last_status === 'running'),
+      false,
+      'no task should report running to /api/app/activity',
+    );
+  });
+
+  it('runScheduledTaskNow on a fresh heartbeat restores last_status and closes pre-allocated run row', async () => {
+    const db = await import('../../lib/db');
+    db.removeHeartbeatTask();
+    const { runScheduledTaskNow } = await import('../../lib/task-scheduler');
+
+    const oneHourAgo = new Date(Date.now() - 3_600_000).toISOString();
+    const pastDue = new Date(Date.now() - 60_000).toISOString();
+    const task = db.createScheduledTask({
+      name: 'Assistant heartbeat',
+      prompt: 'Heartbeat check',
+      kind: 'ai_task',
+      source: 'assistant_heartbeat',
+      schedule_type: 'cron',
+      schedule_value: '0 */6 * * *',
+      next_run: pastDue,
+      consecutive_errors: 0,
+      status: 'active',
+      priority: 'normal',
+      notify_on_complete: 1,
+      permanent: 1,
+    });
+    db.updateScheduledTask(task.id, {
+      last_run: oneHourAgo,
+      last_status: 'success',
+    });
+
+    const res = await runScheduledTaskNow(task.id);
+    assert.equal(res.status, 'running');
+    await new Promise((r) => setTimeout(r, 150));
+
+    const after = db.getScheduledTask(task.id);
+    assert.ok(after);
+    assert.equal(after!.last_status, 'success', 'pre-lock last_status must be restored after early return');
+    const logs = db.listTaskRunLogs(task.id);
+    assert.equal(
+      logs.filter((r) => r.status === 'running').length,
+      0,
+      'pre-allocated task_run_logs row must not remain in running',
+    );
+  });
 });

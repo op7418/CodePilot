@@ -53,15 +53,21 @@ export function ensureSchedulerRunning(): void {
   if ((globalThis as Record<string, unknown>)[GLOBAL_KEY]) return;
   (globalThis as Record<string, unknown>)[GLOBAL_KEY] = true;
 
-  // One-time missed task recovery on startup
-  handleMissedTasks().catch(err => console.error('[scheduler] Missed task recovery failed:', err));
-
-  // Phase 3 Step 3 — recover any task left in `last_status='running'`
-  // by a previous crash. Without this, those rows never get picked up
-  // by `getDueTasks` (which excludes running) and stay stuck forever.
-  recoverStaleRunningTasks().catch(err =>
-    console.error('[scheduler] Stale running recovery failed:', err),
-  );
+  // Phase 3 Step 3 — recover any orphaned `last_status='running'` rows
+  // left by a previous process before checking missed tasks, so stuck
+  // rows never stay stranded in 'running' or race with startup dispatch.
+  void (async () => {
+    try {
+      await recoverStaleRunningTasks();
+    } catch (err) {
+      console.error('[scheduler] Stale running recovery failed:', err);
+    }
+    try {
+      await handleMissedTasks();
+    } catch (err) {
+      console.error('[scheduler] Missed task recovery failed:', err);
+    }
+  })();
 
   // Auto-expire recurring tasks on startup + hourly
   checkExpiredTasks().catch(() => {});
@@ -208,12 +214,30 @@ async function executeDueTask(
     const intervalMs = heartbeatIntervalMsForTask(task);
     const lastRunMs = new Date(task.last_run).getTime();
     const sinceLastMs = Date.now() - lastRunMs;
-    if (Number.isFinite(intervalMs) && sinceLastMs < intervalMs) {
+    if (Number.isFinite(intervalMs) && Number.isFinite(lastRunMs) && sinceLastMs < intervalMs) {
       // Not stale — push next_run forward instead of running.
+      // Restore pre-lock last_status and close any pre-allocated running log
+      // row (from startLockedRun) so the task never gets stranded in 'running'.
       const nextDue = new Date(lastRunMs + intervalMs).toISOString();
-      try {
-        updateScheduledTask(task.id, { next_run: nextDue });
-      } catch { /* best-effort */ }
+      const restoredStatus =
+        task.last_status && task.last_status !== 'running' ? task.last_status : 'skipped';
+      if (!isSessionTask) {
+        if (providedRunId) {
+          try {
+            updateTaskRunLog(providedRunId, {
+              status: 'cancelled',
+              result: `Heartbeat skipped: only ${Math.round(sinceLastMs / 60000)}m since last run`,
+              duration_ms: Date.now() - startTime,
+            });
+          } catch { /* best-effort */ }
+        }
+        try {
+          updateScheduledTask(task.id, {
+            next_run: nextDue,
+            last_status: restoredStatus,
+          });
+        } catch { /* best-effort */ }
+      }
       console.log(
         `[scheduler] Heartbeat ${task.id} skipped: only ${Math.round(sinceLastMs / 60000)}m since last run (interval ${Math.round(intervalMs / 60000)}m); next_run pushed to ${nextDue}`,
       );
@@ -305,6 +329,7 @@ async function executeDueTask(
         // scratch) or "Abandon" (cancelled). No durable resume in v1.
         updateScheduledTask(task.id, {
           status: 'paused',
+          last_status: 'skipped',
           last_run: new Date().toISOString(),
           last_error: out.error || 'Permission required',
         });
@@ -616,9 +641,15 @@ async function startLockedRun(taskId: string): Promise<{ result: RunNowResult; e
 
   // Fire-and-forget; caller (API) returns the runId immediately so the
   // UI can pivot to "running" without blocking on the actual work.
-  const execution = executeDueTask(task, false, runId).catch((err) => {
-    console.error(`[scheduler] runScheduledTaskNow(${taskId}) post-handler error:`, err);
-  });
+  const inFlight = scheduledInFlight();
+  inFlight.add(task.id);
+  const execution = executeDueTask(task, false, runId)
+    .catch((err) => {
+      console.error(`[scheduler] runScheduledTaskNow(${taskId}) post-handler error:`, err);
+    })
+    .finally(() => {
+      inFlight.delete(task.id);
+    });
 
   return { result: { status: 'running', runId }, execution };
 }
@@ -645,6 +676,25 @@ export async function dispatchDueTasks(tasks: ScheduledTask[]): Promise<string[]
   for (const task of ordered) {
     if (slots <= 0) break;
     if (inFlight.has(task.id)) continue;
+    // Defer fresh heartbeats BEFORE acquiring the `running` row lock or
+    // inserting a run log so a routine cadence skip never leaves a phantom
+    // run row or consumes a concurrency slot.
+    if (task.source === 'assistant_heartbeat' && task.last_run) {
+      const intervalMs = heartbeatIntervalMsForTask(task);
+      const lastRunMs = new Date(task.last_run).getTime();
+      const sinceLastMs = Date.now() - lastRunMs;
+      if (Number.isFinite(intervalMs) && Number.isFinite(lastRunMs) && sinceLastMs < intervalMs) {
+        const nextDue = new Date(lastRunMs + intervalMs).toISOString();
+        try {
+          const { updateScheduledTask } = await import('@/lib/db');
+          updateScheduledTask(task.id, { next_run: nextDue });
+        } catch { /* best-effort */ }
+        console.log(
+          `[scheduler] Heartbeat ${task.id} deferred before lock: only ${Math.round(sinceLastMs / 60000)}m since last run (interval ${Math.round(intervalMs / 60000)}m); next_run pushed to ${nextDue}`,
+        );
+        continue;
+      }
+    }
     let execution: Promise<void> | undefined;
     try {
       ({ execution } = await startLockedRun(task.id));
@@ -654,35 +704,29 @@ export async function dispatchDueTasks(tasks: ScheduledTask[]): Promise<string[]
     }
     if (!execution) continue;
     slots--;
-    inFlight.add(task.id);
     started.push(task.id);
-    void execution.finally(() => inFlight.delete(task.id));
   }
   return started;
 }
 
 /**
- * Phase 3 Step 3 — startup recovery for stale `running` rows. A crash
- * mid-execution leaves a task with `last_status='running'` and
- * `getDueTasks()` will skip it forever. Walk all `running` tasks at
- * startup and reset to `error` with an exponential backoff `next_run`
- * so the user sees the failure and the task tries again later.
- *
- * Threshold: 30 minutes since the row was last updated. Tasks
- * legitimately in flight finish well before that; anything older is
- * almost certainly a crash.
+ * Phase 3 Step 3 — startup recovery for orphaned `running` rows. A crash
+ * or restart mid-execution leaves a task with `last_status='running'` and
+ * `getDueTasks()` will skip it forever (and app update checks treat it as
+ * active work). Any `running` row not tracked in this process's `inFlight`
+ * set at scheduler boot belongs to a dead previous process and is reset
+ * immediately.
  */
 async function recoverStaleRunningTasks(): Promise<void> {
   const { listScheduledTasks, updateScheduledTask, listTaskRunLogs, updateTaskRunLog } =
     await import('@/lib/db');
-  const STALE_MS = 30 * 60 * 1000;
   const now = Date.now();
+  const inFlight = scheduledInFlight();
   const running = listScheduledTasks().filter((t) => t.last_status === 'running');
   if (running.length === 0) return;
 
   for (const task of running) {
-    const lastUpdate = task.updated_at ? new Date(task.updated_at).getTime() : 0;
-    if (now - lastUpdate < STALE_MS) continue; // genuinely in flight
+    if (inFlight.has(task.id)) continue; // genuinely in flight in this process
 
     const errors = (task.consecutive_errors || 0) + 1;
     const backoffMs = BACKOFF_DELAYS[Math.min(errors - 1, BACKOFF_DELAYS.length - 1)];
