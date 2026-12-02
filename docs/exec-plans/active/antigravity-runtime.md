@@ -2,7 +2,7 @@
 
 > 创建时间：2026-12-02
 > 最后更新：2026-12-02
-> 状态：🔄 Phase 3（事件映射、权限桥、4 档权限切换与附件映射）完成（2026-12-02）；Phase 4 待确认后开始
+> 状态：🔄 Phase 4（会话持久化、`session/resume` 续接、丢失会话提示与用户确认新会话分界）完成（2026-12-02）；Phase 5 待确认后开始
 > 协议事实与帧样本：[docs/research/antigravity-acp-poc/](../../research/antigravity-acp-poc/README.md)
 > 条款依据：[external-facts.md](../../external-facts.md)「Google Antigravity 条款」与「Antigravity CLI `agy` 1.5.21」
 
@@ -89,7 +89,7 @@
 | 1 | ACP 客户端、进程管理、contract tests | ✅ 完成（2026-12-02） | 无；35 项 Phase 1 离线 contract/unit 测试全绿（不拉起真实 `agy`） |
 | 2 | 运行时注册、虚拟服务商、模型发现 | ✅ 完成（2026-12-02） | 目录注册、双向隔离与 Gemini-only 模型发现已就绪；对话未接通前 `exposedInPicker: false` 在选择器隐藏，避免暴露半成品（离线单测全绿；真实 UI/smoke 留待 Phase 5/6） |
 | 3 | 事件映射与权限确认 | ✅ 完成（2026-12-02） | 补采 3 份样本并完成流式映射、权限桥、4 档切换、附件与中断接线（离线 contract tests 全绿；`exposedInPicker: false` + `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1` 同时门控前端选择器与服务端 HTTP 入口，待 Phase 4/5 收口后放开；真实对话 smoke 留待 Phase 6） |
-| 4 | 会话续接 | 📋 待开始 | 重启 CodePilot 后接着聊，`agy` 记得之前的内容 |
+| 4 | 会话续接 | ✅ 完成（2026-12-02） | `chat_sessions.antigravity_session_id` 增量迁移与 `session-store.ts` 接入完成；`session/new` 后立即落库，崩溃/空闲回收/重启后只调 `session/resume` 续接；丢失会话明示「Antigravity 里的这段会话找不到了」并由用户确认开启带分界标记的新会话；删除聊天不动 `agy` 记录（离线 contract tests 全绿；重启后真实对话 smoke 留待 Phase 6） |
 | 5 | 设置页、能力说明、文案、额度 | 📋 待开始 | Harness 账号区块；不支持的能力有说明 |
 | 6 | 边界测试、guardrail、真实 smoke | 📋 待开始 | 9 项 smoke 记录在案 |
 | 7 | 定时任务 | 📋 待开始 | 到点自动在 Antigravity 会话里跑一轮 |
@@ -156,11 +156,11 @@
 
 动手前读 `docs/guardrails/DatabaseSchema.md`。
 
-- [ ] `chat_sessions` 新增一列保存 ACP `sessionId`（只增不删），`session-store.ts` 增加对应分支。
-- [ ] `sessionId` 在 `session/new` 成功后立即落库，这样进程崩溃后也能续接。
-- [ ] 续接只调 `session/resume`。失败时明确告诉用户「Antigravity 里的这段会话找不到了」，由用户决定是否在同一个聊天里开新的 ACP 会话；新会话不带旧历史，界面上要有分界标记。
-- [ ] CodePilot 删除聊天时不动 `agy` 那边的会话记录。是否提供「同时删除 Antigravity 里的记录」留到以后，默认不做。
-- [ ] `agy` 进程中途退出：进行中的 turn 报错并保留已收到的内容；下一次发送重新拉起进程并 `session/resume`。
+- [x] `chat_sessions` 新增一列保存 ACP `sessionId`（只增不删），`session-store.ts` 增加对应分支。
+- [x] `sessionId` 在 `session/new` 成功后立即落库，这样进程崩溃后也能续接。
+- [x] 续接只调 `session/resume`。失败时明确告诉用户「Antigravity 里的这段会话找不到了」，由用户决定是否在同一个聊天里开新的 ACP 会话；新会话不带旧历史，界面上要有分界标记。
+- [x] CodePilot 删除聊天时不动 `agy` 那边的会话记录。是否提供「同时删除 Antigravity 里的记录」留到以后，默认不做。
+- [x] `agy` 进程中途退出：进行中的 turn 报错并保留已收到的内容；下一次发送重新拉起进程并 `session/resume`。
 
 ### Phase 5 — 设置页、能力说明、文案、额度
 
@@ -217,7 +217,7 @@
 - **未登录路径没测过**：错误形状是文档和论坛里的说法（`-32000 Authentication required` 已在客户端与单测中按该形状分类），真实未登录帧采样及未登录时 `agy models` 的 stdout/stderr/退出码形状仍需在独立未登录环境完成（当前开发机已登录个人账号，按合规边界不修改其登录态）。
 - **全局默认设为 Antigravity 时的退化与自动任务路由**：当前设置页尚未开放把 Antigravity 设为全局默认运行时；如果通过底层配置设为全局默认，当前 `resolveRuntime` 在 `agy` 不可用时会与 Codex 一致继续回退，而 IM 桥接与定时任务在 `automatic-session-route.ts` 中会直接报错拒绝。Phase 5 开放设置页全局默认选项前需拍板这两处行为。
 - **取消时对挂起权限请求的回应语义**：`agy` 1.5.21 实测（`cancel-during-permission.ndjson`）收到 `session/cancel` 后直接结束 turn 并返回 `stopReason: "cancelled"`，不要求客户端再回应挂起的 `session/request_permission`，当前 Phase 1 按此实现并抑制回应。但 ACP 规范要求取消时对挂起的权限请求回 `{ outcome: { outcome: "cancelled" } }`，未来 `agy` 升级若改为等待该回应可能导致 turn 挂起。Phase 3 接权限桥时重新评估是否需要补充 `cancelled` outcome 并重新采样验证。
-- **空闲回收后的会话续接**：`AntigravityProcessManager` 在无活跃 turn/RPC 满 5 分钟后会关闭 stdin 回收进程，不因存在空闲的 ACP 会话而常驻进程。Phase 4 实现会话续接时，需将「进程因空闲被回收」与「进程意外退出」统一处理：下次发送时按需拉起新进程并对落库的 `sessionId` 调 `session/resume`。
+- **空闲回收后的会话续接（已在 Phase 4 实现）**：`AntigravityProcessManager` 在无活跃 turn/RPC 满 5 分钟后会关闭 stdin 回收进程，不因存在空闲的 ACP 会话而常驻进程。Phase 4 已将「进程因空闲被回收」「进程意外退出」与「应用重启」统一为同一条冷续接路径：下次发送时按需拉起新进程并对落库的 `antigravity_session_id` 调 `session/resume`（真实重启 smoke 留待 Phase 6）。
 - **只在 macOS arm64 测过**：Windows 和 Linux 的二进制发现、stdio 行为、路径形状都没验证。首版可以只对 macOS 开放，其他平台验证后再放开。
 - **CodePilot 能力缺席是产品上的落差**：用户选了 Antigravity 就没有记忆和小组件。这是条款决定的，不是待补的功能；文案要讲清楚，避免被当成 bug 反复报。
 

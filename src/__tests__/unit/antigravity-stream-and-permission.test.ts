@@ -688,6 +688,17 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
           );
           return;
         }
+        if (msg.method === 'session/resume') {
+          const resumeSid = (msg.params as { sessionId: string }).sessionId;
+          queueMicrotask(() =>
+            transport.emitFromAgent({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { sessionId: resumeSid, models: { availableModels: [], currentModelId: 'gemini-4-neon-high' } },
+            }),
+          );
+          return;
+        }
         if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
           queueMicrotask(() => transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: {} }));
           return;
@@ -695,7 +706,7 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
         if (msg.method === 'session/prompt') {
           const promptSid = (msg.params as { sessionId: string }).sessionId;
           queueMicrotask(() => {
-            if (promptSid !== sid) {
+            if (promptSid !== sid && !transport.sent.some((f) => f.method === 'session/resume' && (f.params as { sessionId?: string })?.sessionId === promptSid)) {
               transport.emitFromAgent({
                 jsonrpc: '2.0',
                 id: msg.id,
@@ -707,7 +718,7 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
               jsonrpc: '2.0',
               method: 'session/update',
               params: {
-                sessionId: sid,
+                sessionId: promptSid,
                 update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: replyText } },
               },
             });
@@ -759,8 +770,9 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
     );
     assert.equal(turn2.filter((e) => e.type === 'error').length, 0);
     assert.equal(turn2.filter((e) => e.type === 'text').map((e) => e.data).join(''), 'SECOND_OK');
-    assert.ok(second.transport.sent.some((f) => f.method === 'session/new'));
-    assert.equal(liveSessions.get(chatSession.id)?.acpSessionId, 'acp-new-proc-2');
+    assert.ok(second.transport.sent.some((f) => f.method === 'session/resume'));
+    assert.equal(second.transport.sent.some((f) => f.method === 'session/new'), false);
+    assert.equal(liveSessions.get(chatSession.id)?.acpSessionId, 'acp-old-proc-1');
   });
 
   it('unifies model + effort via set_config_option, refreshes configOptions synchronously, clears stale cache on set_model fallback, and fails fast when cwd is missing', async () => {

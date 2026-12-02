@@ -7,6 +7,7 @@ import { isPermissionProfile, normalizePermissionProfile, PERMISSION_PROFILES } 
 import path from 'node:path';
 import { isExistingDirectory } from '@/lib/working-directory';
 import { parseRuntimeHandoffPayload } from '@/lib/runtime/handoff-payload';
+import { dropAntigravityLiveSession } from '@/lib/antigravity/runtime';
 
 export async function GET(
   _request: NextRequest,
@@ -187,6 +188,9 @@ export async function DELETE(
       return Response.json({ error: 'Session not found' }, { status: 404 });
     }
 
+    // Purely local cleanup: CodePilot deletes its own session record without
+    // touching `agy`'s persisted conversations (Phase 4 contract).
+    dropAntigravityLiveSession(id);
     deleteSession(id);
     return Response.json({ success: true });
   } catch (error) {

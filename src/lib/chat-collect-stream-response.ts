@@ -367,7 +367,24 @@ export async function collectStreamResponse(
               }
             } else if (event.type === 'error') {
               hasError = true;
-              errorMessage = event.data || 'Unknown error';
+              const rawError = event.data || 'Unknown error';
+              errorMessage = rawError;
+              if (rawError[0] === '{') {
+                try {
+                  const parsed = JSON.parse(rawError) as {
+                    category?: unknown;
+                    userMessage?: unknown;
+                    actionHint?: unknown;
+                  };
+                  if (typeof parsed.category === 'string' && typeof parsed.userMessage === 'string') {
+                    errorMessage = typeof parsed.actionHint === 'string' && parsed.actionHint.trim()
+                      ? `${parsed.userMessage}\n\n${parsed.actionHint}`
+                      : parsed.userMessage;
+                  }
+                } catch {
+                  // Plain text error — keep rawError as-is.
+                }
+              }
             } else if (event.type === 'result') {
               try {
                 const resultData = JSON.parse(event.data);

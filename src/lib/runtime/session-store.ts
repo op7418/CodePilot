@@ -30,7 +30,12 @@
 
 import type { RuntimeId } from './runtime-id';
 import type { RuntimeSessionRef } from './contract';
-import { getSession, updateSdkSessionId, updateCodexThreadId } from '@/lib/db';
+import {
+  getSession,
+  updateSdkSessionId,
+  updateCodexThreadId,
+  updateAntigravitySessionId,
+} from '@/lib/db';
 
 /**
  * Resolve the runtime-side session reference for a chat session
@@ -76,9 +81,14 @@ export function getRuntimeSessionRef(
         },
       };
     }
-    case 'antigravity_runtime':
-      // Phase 4 adds persistent ACP sessionId column + resume storage.
-      return null;
+    case 'antigravity_runtime': {
+      const session = getSession(chatSessionId);
+      if (!session?.antigravity_session_id) return null;
+      return {
+        runtimeId: 'antigravity_runtime',
+        token: session.antigravity_session_id,
+      };
+    }
     default: {
       // Exhaustiveness — when a new RuntimeId lands here, TS will fail
       // compilation forcing the implementer to add a case.
@@ -123,7 +133,7 @@ export function setRuntimeSessionRef(
       return;
     }
     case 'antigravity_runtime':
-      // Phase 4 persists ACP sessionId.
+      updateAntigravitySessionId(chatSessionId, ref.token);
       return;
     default: {
       const _: never = ref.runtimeId;
@@ -162,7 +172,7 @@ export function clearRuntimeSessionRef(
       updateCodexThreadId(chatSessionId, '', '', '');
       return;
     case 'antigravity_runtime':
-      // Phase 4 clears persisted ACP sessionId.
+      updateAntigravitySessionId(chatSessionId, '');
       return;
     default: {
       const _: never = runtimeId;

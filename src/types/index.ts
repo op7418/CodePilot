@@ -85,6 +85,14 @@ export interface ChatSession {
    * stale MCP tool set. Empty string = no MCP injected / legacy thread.
    */
   codex_thread_mcp_fingerprint?: string;
+  /**
+   * Antigravity Runtime Phase 4 — ACP `sessionId` persisted immediately after
+   * `session/new` so subsequent turns after process recycle, crash, or app
+   * restart resume via `session/resume`. Empty string = no ACP session bound.
+   * UI / API code MUST NOT read or write this column directly — route through
+   * `src/lib/runtime/session-store.ts`.
+   */
+  antigravity_session_id?: string;
   project_name: string;
   /**
    * Phase 3 Step 4 — see `ChatSessionSource`. Stored as TEXT (default

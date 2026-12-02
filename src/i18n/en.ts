@@ -1889,6 +1889,14 @@ const en = {
   'runtimeSwitchMarker.changedFromTo': 'Switched runtime: {from} → {to}',
   'runtimeSwitchMarker.switchedTo': 'Switched to {to}',
   'runtimeSwitchMarker.followGlobal': 'Follow global',
+  // Antigravity Runtime Phase 4 — session resume & fresh-session boundary.
+  'antigravitySession.newSessionDivider': 'New Antigravity session · prior history not included',
+  'antigravitySession.lostTitle': 'This session could not be found in Antigravity',
+  'antigravitySession.lostDescription': 'You can start a new Antigravity session in this chat (without prior history), or open a new chat.',
+  'antigravitySession.startNewSession': 'Start new Antigravity session',
+  'antigravitySession.startingNewSession': 'Starting…',
+  'antigravitySession.dismiss': 'Dismiss',
+  'antigravitySession.resetFailed': 'Could not start a new Antigravity session. Please try again.',
 
   // context usage / run status
   'runStatus.loading': 'Loading run status...',

@@ -17,6 +17,11 @@
 
 import type { FileAttachment } from '@/types';
 import type { AgentRuntime, RuntimeStreamOptions } from '@/lib/runtime/types';
+import {
+  clearRuntimeSessionRef,
+  getRuntimeSessionRef,
+  setRuntimeSessionRef,
+} from '@/lib/runtime/session-store';
 import { SingleOwnerStreamWriter } from '@/lib/single-owner-stream-writer';
 import { updateSessionTitle } from '@/lib/db';
 import { isServerRecoverySafeMode } from '../server-recovery-safe-mode';
@@ -59,10 +64,21 @@ import {
   disposeAntigravityAcpProcesses,
   getAntigravityAcpClient,
 } from './process-manager';
+import {
+  AntigravitySessionNotFoundError,
+  formatAntigravitySessionNotFoundPayload,
+} from './session-error';
 import type {
   AcpAvailableCommand,
   AcpConfigOption,
+  AcpSessionOpenResult,
 } from './types';
+
+export interface AntigravitySessionStore {
+  get(chatSessionId: string): string | null;
+  set(chatSessionId: string, acpSessionId: string): void;
+  clear(chatSessionId: string): void;
+}
 
 export interface ActiveAntigravityTurn {
   readonly abortController: AbortController;
@@ -92,6 +108,21 @@ function getGlobalLiveSessions(): Map<string, AntigravityLiveSessionState> {
     holder[LIVE_SESSIONS_KEY] = new Map();
   }
   return holder[LIVE_SESSIONS_KEY]!;
+}
+
+/**
+ * Evict any in-memory live ACP session pointer and cached `configOptions` for
+ * `chatSessionId`. Purely local cleanup — never spawns `agy` or modifies
+ * Antigravity's own stored conversation records.
+ */
+export function dropAntigravityLiveSession(chatSessionId: string): void {
+  const liveSessions = getGlobalLiveSessions();
+  const existing = liveSessions.get(chatSessionId);
+  if (existing) {
+    try { existing.unsubscribeClose(); } catch { /* ignore */ }
+    liveSessions.delete(chatSessionId);
+  }
+  clearAntigravitySessionConfigOptions(chatSessionId);
 }
 
 /**
@@ -222,6 +253,9 @@ async function syncModelAndEffortIfNeeded(args: {
 }
 
 function formatAntigravityError(err: unknown): string {
+  if (err instanceof AntigravitySessionNotFoundError) {
+    return formatAntigravitySessionNotFoundPayload(err.details);
+  }
   if (err instanceof AntigravityProtocolVersionError) {
     return err.message;
   }
@@ -244,6 +278,7 @@ export interface AntigravityRuntimeDeps {
   updateTitle?: (chatSessionId: string, title: string) => boolean;
   liveSessions?: Map<string, AntigravityLiveSessionState>;
   permissionDeps?: AntigravityPermissionBridgeDeps;
+  sessionStore?: AntigravitySessionStore;
 }
 
 export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): AgentRuntime {
@@ -264,6 +299,18 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
     }
   });
   const liveSessions = deps.liveSessions ?? getGlobalLiveSessions();
+  const sessionStore: AntigravitySessionStore = deps.sessionStore ?? {
+    get: (chatSessionId) => getRuntimeSessionRef(chatSessionId, 'antigravity_runtime')?.token ?? null,
+    set: (chatSessionId, acpSessionId) => {
+      setRuntimeSessionRef(chatSessionId, {
+        runtimeId: 'antigravity_runtime',
+        token: acpSessionId,
+      });
+    },
+    clear: (chatSessionId) => {
+      clearRuntimeSessionRef(chatSessionId, 'antigravity_runtime');
+    },
+  };
 
   function dropLiveSession(chatSessionId: string): void {
     const existing = liveSessions.get(chatSessionId);
@@ -406,15 +453,36 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
 
               if (!live) {
                 client = await getClient(targetPermission.profile);
-                const opened = await client.createSession(cwd);
+                const persistedAcpSessionId = sessionStore.get(chatSessionId);
+                let opened: AcpSessionOpenResult;
+                if (persistedAcpSessionId) {
+                  // Phase 4 contract: resume strictly via `session/resume`
+                  // (never `session/load`, never silently open a new session
+                  // or clear the persisted ID on failure).
+                  try {
+                    opened = await client.resumeSession(persistedAcpSessionId, cwd);
+                  } catch (resumeErr) {
+                    if (resumeErr instanceof AntigravityRpcError && !resumeErr.isAuthRequired) {
+                      throw new AntigravitySessionNotFoundError(resumeErr.message);
+                    }
+                    throw resumeErr;
+                  }
+                } else {
+                  opened = await client.createSession(cwd);
+                  // Persist immediately after `session/new` succeeds (BEFORE
+                  // setMode, model/effort sync, or prompt) so even a crash
+                  // during the first turn can resume on the next send.
+                  sessionStore.set(chatSessionId, opened.sessionId);
+                }
+                const resolvedAcpSessionId = opened.sessionId || persistedAcpSessionId || '';
                 if (opened.configOptions && opened.configOptions.length > 0) {
                   recordAntigravitySessionConfigOptions(chatSessionId, opened.configOptions);
                 }
                 if (targetPermission.profile === 'plain' && targetPermission.acpMode !== 'default') {
-                  await client.setMode(opened.sessionId, targetPermission.acpMode);
+                  await client.setMode(resolvedAcpSessionId, targetPermission.acpMode);
                 }
                 live = {
-                  acpSessionId: opened.sessionId,
+                  acpSessionId: resolvedAcpSessionId,
                   cwd,
                   profile: targetPermission.profile,
                   acpMode: targetPermission.acpMode,
@@ -428,17 +496,29 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
                 liveSessions.set(chatSessionId, live);
                 live.unsubscribeClose = bindClientCloseCleanup(chatSessionId, client);
               } else {
-                const switched = await transitionAntigravitySessionPermission({
-                  current: {
-                    acpSessionId: live.acpSessionId,
-                    cwd: live.cwd,
-                    profile: live.profile,
-                    acpMode: live.acpMode,
-                    activeTurn: live.activeTurn !== null,
-                  },
-                  target: targetPermission,
-                  getClient: (profile) => getClient(profile),
-                });
+                let switched: Awaited<ReturnType<typeof transitionAntigravitySessionPermission>>;
+                try {
+                  switched = await transitionAntigravitySessionPermission({
+                    current: {
+                      acpSessionId: live.acpSessionId,
+                      cwd: live.cwd,
+                      profile: live.profile,
+                      acpMode: live.acpMode,
+                      activeTurn: live.activeTurn !== null,
+                    },
+                    target: targetPermission,
+                    getClient: (profile) => getClient(profile),
+                  });
+                } catch (switchErr) {
+                  if (
+                    live.profile !== targetPermission.profile
+                    && switchErr instanceof AntigravityRpcError
+                    && !switchErr.isAuthRequired
+                  ) {
+                    throw new AntigravitySessionNotFoundError(switchErr.message);
+                  }
+                  throw switchErr;
+                }
                 live.profile = switched.profile;
                 live.acpMode = switched.acpMode;
                 if (switched.resumedOpen?.configOptions && switched.resumedOpen.configOptions.length > 0) {

@@ -1860,6 +1860,14 @@ const zh: Record<TranslationKey, string> = {
   'runtimeSwitchMarker.changedFromTo': '已切换执行引擎：{from} → {to}',
   'runtimeSwitchMarker.switchedTo': '已切换到 {to}',
   'runtimeSwitchMarker.followGlobal': '跟随全局',
+  // Antigravity Runtime Phase 4 — session resume & fresh-session boundary.
+  'antigravitySession.newSessionDivider': 'Antigravity 新会话 · 不含上方历史',
+  'antigravitySession.lostTitle': 'Antigravity 里的这段会话找不到了',
+  'antigravitySession.lostDescription': '可以在当前聊天里开启一段新的 Antigravity 会话（不带旧历史），或新建聊天。',
+  'antigravitySession.startNewSession': '开启新的 Antigravity 会话',
+  'antigravitySession.startingNewSession': '正在开启…',
+  'antigravitySession.dismiss': '暂不处理',
+  'antigravitySession.resetFailed': '无法开启新的 Antigravity 会话，请稍后重试。',
 
   // context usage / run status
   'runStatus.loading': '运行状态加载中…',

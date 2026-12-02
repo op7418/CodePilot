@@ -18,6 +18,7 @@ export interface LegacyRuntimeBindingFacts {
   runtimePin?: string | null;
   sdkSessionId?: string | null;
   codexThreadId?: string | null;
+  antigravitySessionId?: string | null;
   hasRealExecutionMessage: boolean;
 }
 
@@ -27,15 +28,19 @@ export interface LegacyRuntimeBindingDecision {
   source?: RuntimeBindingSource;
 }
 
-const RUNTIME_SWITCH_MARKER_RE = /^\[__RUNTIME_SWITCH__(?:\s+from=(?:claude_code|codepilot_runtime|codex_runtime))?\s+to=(?:claude_code|codepilot_runtime|codex_runtime)\]$/;
+const RUNTIME_SWITCH_MARKER_RE = /^\[__RUNTIME_SWITCH__(?:\s+from=(?:claude_code|codepilot_runtime|codex_runtime|antigravity_runtime))?\s+to=(?:claude_code|codepilot_runtime|codex_runtime|antigravity_runtime)\]$/;
+export const ANTIGRAVITY_NEW_SESSION_MARKER = '[__ANTIGRAVITY_NEW_SESSION__]';
 
 /**
- * Historical runtime switch markers are app-owned bookkeeping, not a user
- * execution. They must not make migration conclude that a chat has real
- * transcript history, and they must never be replayed as a user prompt.
+ * Historical runtime switch / session-boundary markers are app-owned
+ * bookkeeping, not a user execution. They must not make migration conclude
+ * that a chat has real transcript history, and they must never be replayed
+ * as a user prompt.
  */
 export function isInternalRuntimeSwitchMarker(content: unknown): boolean {
-  return typeof content === 'string' && RUNTIME_SWITCH_MARKER_RE.test(content.trim());
+  if (typeof content !== 'string') return false;
+  const trimmed = content.trim();
+  return RUNTIME_SWITCH_MARKER_RE.test(trimmed) || trimmed === ANTIGRAVITY_NEW_SESSION_MARKER;
 }
 
 /** Pure, conservative legacy classifier used by migration fixtures and DB. */
@@ -45,17 +50,20 @@ export function classifyLegacyRuntimeBinding(
   const runtimePin = isRuntimeId(facts.runtimePin) ? facts.runtimePin : undefined;
   const hasSdkRef = typeof facts.sdkSessionId === 'string' && facts.sdkSessionId.length > 0;
   const hasCodexRef = typeof facts.codexThreadId === 'string' && facts.codexThreadId.length > 0;
-  const hasExecutionEvidence = facts.hasRealExecutionMessage || hasSdkRef || hasCodexRef;
+  const hasAntigravityRef =
+    typeof facts.antigravitySessionId === 'string' && facts.antigravitySessionId.length > 0;
+  const hasExecutionEvidence =
+    facts.hasRealExecutionMessage || hasSdkRef || hasCodexRef || hasAntigravityRef;
 
   if (!hasExecutionEvidence) return { state: 'unbound' };
   if (runtimePin) {
     return { state: 'bound', runtimeId: runtimePin, source: 'legacy_pin' };
   }
-  if (hasSdkRef && !hasCodexRef) {
-    return { state: 'bound', runtimeId: 'claude_code', source: 'legacy_runtime_ref' };
-  }
-  if (hasCodexRef && !hasSdkRef) {
-    return { state: 'bound', runtimeId: 'codex_runtime', source: 'legacy_runtime_ref' };
+  const refCount = Number(hasSdkRef) + Number(hasCodexRef) + Number(hasAntigravityRef);
+  if (refCount === 1) {
+    if (hasSdkRef) return { state: 'bound', runtimeId: 'claude_code', source: 'legacy_runtime_ref' };
+    if (hasCodexRef) return { state: 'bound', runtimeId: 'codex_runtime', source: 'legacy_runtime_ref' };
+    return { state: 'bound', runtimeId: 'antigravity_runtime', source: 'legacy_runtime_ref' };
   }
   return { state: 'legacy_unbound' };
 }

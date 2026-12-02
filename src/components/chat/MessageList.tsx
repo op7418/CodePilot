@@ -15,6 +15,11 @@ import {
 } from '@/components/ai-elements/conversation';
 import { MessageItem } from './MessageItem';
 import { RuntimeSwitchMarker, parseRuntimeSwitchMarker } from './RuntimeSwitchMarker';
+import {
+  AntigravitySessionDivider,
+  AntigravitySessionLostBanner,
+  parseAntigravityNewSessionMarker,
+} from './AntigravitySessionDivider';
 import { TaskRunMarker } from './TaskRunMarker';
 import { TaskWaitingForPermissionPanel } from './TaskWaitingForPermissionPanel';
 import type { TaskRunSummary } from '@/types';
@@ -467,6 +472,13 @@ function VirtualTranscript({
           </div>
         );
       }
+      if (parseAntigravityNewSessionMarker(message.content)) {
+        return (
+          <div id={`msg-${message.id}`} className="pb-6">
+            <AntigravitySessionDivider />
+          </div>
+        );
+      }
     }
 
     // Phase 3 Step 4 — TaskRunMarker before the FIRST message of a given
@@ -541,6 +553,13 @@ function VirtualTranscript({
       {run && (
         <TaskWaitingForPermissionPanel run={run} onAction={onTaskRunAction} />
       )}
+
+      <AntigravitySessionLostBanner
+        key={sessionId ?? 'no-session'}
+        sessionId={sessionId}
+        isStreaming={isStreaming}
+        messages={messages}
+      />
 
       {isStreaming && (
         <StreamingMessage

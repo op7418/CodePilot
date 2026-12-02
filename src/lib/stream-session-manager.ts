@@ -12,6 +12,7 @@
 
 import { consumeSSEStream } from '@/hooks/useSSEStream';
 import { CHAT_SAVE_UNCONFIRMED } from '@/lib/chat-collection-response';
+import { parseAntigravitySessionNotFoundPayload } from '@/lib/antigravity/session-error';
 import { transferPendingToMessage } from '@/lib/image-ref-store';
 import { dispatchFileChanged } from '@/lib/file-changed-event';
 import { refreshSessionTitle } from '@/lib/session-title-events';
@@ -811,6 +812,12 @@ async function runStream(stream: ActiveStream, params: StartStreamParams): Promi
       onError: (acc, rawError) => {
         markActive();
         if (rawError === CHAT_SAVE_UNCONFIRMED) stream.snapshot.saveUnconfirmed = true;
+        const lostAntigravity = parseAntigravitySessionNotFoundPayload(rawError);
+        if (lostAntigravity && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('antigravity-session-lost', {
+            detail: { sessionId: params.sessionId, ...lostAntigravity },
+          }));
+        }
         stream.accumulatedText = acc;
         emit(stream, 'snapshot-updated');
       },

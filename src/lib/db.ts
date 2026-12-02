@@ -85,7 +85,7 @@ const RUNTIME_OWNER_LOCK_PATH = `${DB_PATH}.runtime-owner.lock`;
 // replacing this module. Keep a code-owned revision beside that handle so a
 // newly loaded migration still runs without requiring the user to restart the
 // desktop client. Bump this value whenever initDb/migrateDb gains a migration.
-const DATABASE_SCHEMA_REVISION = '2026-09-21-assistant-memory-bindings-v1';
+const DATABASE_SCHEMA_REVISION = '2026-12-02-antigravity-session-id-v1';
 const LEGACY_NOTIFICATION_BACKLOG_MARKER = 'notification_delivery_legacy_backlog_v1';
 const LEGACY_NOTIFICATION_BACKLOG_MAX_AGE_MS = 60 * 60 * 1000;
 
@@ -278,6 +278,7 @@ function initDb(db: Database.Database): void {
       system_prompt TEXT NOT NULL DEFAULT '',
       working_directory TEXT NOT NULL DEFAULT '',
       sdk_session_id TEXT NOT NULL DEFAULT '',
+      antigravity_session_id TEXT NOT NULL DEFAULT '',
       runtime_pin TEXT NOT NULL DEFAULT '',
       runtime_binding_state TEXT NOT NULL DEFAULT 'unbound',
       runtime_bound_at TEXT,
@@ -614,7 +615,7 @@ function safeAddColumn(db: Database.Database, sql: string): void {
 
 function migrateRuntimeBindingRows(db: Database.Database): void {
   const rows = db.prepare(`
-    SELECT id, runtime_pin, sdk_session_id, codex_thread_id,
+    SELECT id, runtime_pin, sdk_session_id, codex_thread_id, antigravity_session_id,
            runtime_binding_state, runtime_binding_source
     FROM chat_sessions
     WHERE runtime_binding_state = 'unbound'
@@ -624,6 +625,7 @@ function migrateRuntimeBindingRows(db: Database.Database): void {
     runtime_pin: string;
     sdk_session_id: string;
     codex_thread_id: string;
+    antigravity_session_id: string;
     runtime_binding_state: RuntimeBindingState;
     runtime_binding_source: RuntimeBindingSource | null;
   }>;
@@ -659,6 +661,7 @@ function migrateRuntimeBindingRows(db: Database.Database): void {
         runtimePin: row.runtime_pin,
         sdkSessionId: row.sdk_session_id,
         codexThreadId: row.codex_thread_id,
+        antigravitySessionId: row.antigravity_session_id,
         hasRealExecutionMessage,
       });
       if (decision.state === 'unbound') continue;
@@ -760,7 +763,14 @@ function migrateDb(db: Database.Database): void {
   if (!colNames.includes('codex_thread_mcp_fingerprint')) {
     safeAddColumn(db, "ALTER TABLE chat_sessions ADD COLUMN codex_thread_mcp_fingerprint TEXT NOT NULL DEFAULT ''");
   }
-  // Runtime ownership migration must run only after both native Runtime refs
+  // Antigravity Runtime Phase 4 — persist ACP `sessionId` immediately after
+  // `session/new` so process idle-recycle, crash, or app restart can resume
+  // via `session/resume`. Accessed strictly through
+  // `src/lib/runtime/session-store.ts`.
+  if (!colNames.includes('antigravity_session_id')) {
+    safeAddColumn(db, "ALTER TABLE chat_sessions ADD COLUMN antigravity_session_id TEXT NOT NULL DEFAULT ''");
+  }
+  // Runtime ownership migration must run only after all native Runtime refs
   // and every binding column exist. It is conservative and idempotent: rows
   // without proof remain unbound; ambiguous started rows fail closed.
   migrateRuntimeBindingRows(db);
@@ -2634,6 +2644,23 @@ export function updateCodexThreadId(
   ).run(codexThreadId, providerId, mcpFingerprint, id);
 }
 
+/**
+ * Antigravity Runtime Phase 4 — ACP `sessionId` persistence.
+ * Mirror of `updateSdkSessionId` / `updateCodexThreadId` for the
+ * `antigravity_session_id` column. Called only from
+ * `src/lib/runtime/session-store.ts`; never touches `route_revision` or other
+ * runtimes' session columns.
+ */
+export function updateAntigravitySessionId(
+  id: string,
+  antigravitySessionId: string,
+): void {
+  const db = getDb();
+  db.prepare(
+    'UPDATE chat_sessions SET antigravity_session_id = ? WHERE id = ?',
+  ).run(antigravitySessionId, id);
+}
+
 export function updateSessionModel(id: string, model: string): void {
   const db = getDb();
   db.prepare('UPDATE chat_sessions SET model = ? WHERE id = ?').run(model, id);
@@ -2702,6 +2729,7 @@ export function updateSessionRouteCas(input: {
       : current.runtime_bound_at ?? null;
     const clearClaude = input.clearRuntimeRefFor === 'claude_code';
     const clearCodex = input.clearRuntimeRefFor === 'codex_runtime';
+    const clearAntigravity = input.clearRuntimeRefFor === 'antigravity_runtime';
     const result = db.prepare(`
       UPDATE chat_sessions
       SET runtime_pin = ?, provider_id = ?, model = ?,
@@ -2710,7 +2738,8 @@ export function updateSessionRouteCas(input: {
           sdk_session_id = CASE WHEN ? THEN '' ELSE sdk_session_id END,
           codex_thread_id = CASE WHEN ? THEN '' ELSE codex_thread_id END,
           codex_thread_provider_id = CASE WHEN ? THEN '' ELSE codex_thread_provider_id END,
-          codex_thread_mcp_fingerprint = CASE WHEN ? THEN '' ELSE codex_thread_mcp_fingerprint END
+          codex_thread_mcp_fingerprint = CASE WHEN ? THEN '' ELSE codex_thread_mcp_fingerprint END,
+          antigravity_session_id = CASE WHEN ? THEN '' ELSE antigravity_session_id END
       WHERE id = ? AND route_revision = ?
     `).run(
       input.route.runtimeId,
@@ -2723,6 +2752,7 @@ export function updateSessionRouteCas(input: {
       clearCodex ? 1 : 0,
       clearCodex ? 1 : 0,
       clearCodex ? 1 : 0,
+      clearAntigravity ? 1 : 0,
       input.sessionId,
       input.expectedRouteRevision,
     );
