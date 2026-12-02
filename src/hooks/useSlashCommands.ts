@@ -36,6 +36,8 @@ export function useSlashCommands(opts: {
   onMentionInserted?: (mention: { path: string; nodeType: 'file' | 'directory'; display: string }) => void;
   /** When true, block immediate commands and badge selection from popover */
   isStreaming?: boolean;
+  /** When true, do not open the CodePilot slash/skill popover when typing `/` (file `@` mentions stay active). */
+  disableSlashPopover?: boolean;
 }): UseSlashCommandsReturn {
   const {
     sessionId,
@@ -57,6 +59,7 @@ export function useSlashCommands(opts: {
     addBadge,
     onMentionInserted,
     isStreaming,
+    disableSlashPopover,
   } = opts;
 
   // Enrich built-in commands with icons (presentation layer enrichment)
@@ -231,7 +234,7 @@ export function useSlashCommands(opts: {
     const cursorPos = textarea.selectionStart;
     const trigger = detectPopoverTrigger(val, cursorPos);
 
-    if (trigger) {
+    if (trigger && !(disableSlashPopover && trigger.mode !== 'file')) {
       setPopoverMode(trigger.mode!);
       setPopoverFilter(trigger.filter);
       setTriggerPos(trigger.triggerPos);
@@ -251,7 +254,7 @@ export function useSlashCommands(opts: {
     if (popoverMode && popoverMode !== 'cli') {
       closePopover();
     }
-  }, [fetchFiles, fetchSkills, popoverMode, closePopover, textareaRef, setInputValue, setPopoverMode, setPopoverFilter, setTriggerPos, setSelectedIndex, setPopoverItems]);
+  }, [fetchFiles, fetchSkills, popoverMode, closePopover, textareaRef, setInputValue, setPopoverMode, setPopoverFilter, setTriggerPos, setSelectedIndex, setPopoverItems, disableSlashPopover]);
 
   // Insert `/` into textarea to trigger slash command popover. When the
   // preceding char isn't whitespace, auto-prepend a space so the trigger regex

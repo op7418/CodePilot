@@ -240,7 +240,7 @@
 - **协议漂移**：样本只代表 `agy` 1.5.21。`agy` 自己会升级，CodePilot 管不了版本。对策是握手时校验版本、未识别事件不丢、每次适配新版本先重新采样再改代码。
 - **条款解释**：`systemPrompt.append` 是否算受支持的扩展方式没有核实，计划不用。无人值守使用在条款原文里是允许的（headless），但 Google 员工的论坛说法偏向交互式场景，所以定时任务放在最后一个阶段，并且每次只发一个 turn、不代答允许。
 - **「完全访问」跨进程恢复（已双向验证）**：带参数进程 ↔ 普通进程两个方向的 `session/resume` 均已于 2026-12-02 实测通过（`resume-across-flagged-and-plain-process.ndjson`、`resume-plain-to-skip-permissions.ndjson`），上下文完整保留，允许在非 turn 期间中途切入/切出「完全访问」。
-- **未登录路径没测过**：错误形状是文档和论坛里的说法（`-32000 Authentication required` 已在客户端与单测中按该形状分类），真实未登录帧采样及未登录时 `agy models` 的 stdout/stderr/退出码形状仍需在独立未登录环境完成（当前开发机已登录个人账号，按合规边界不修改其登录态）。
+- **未登录路径没测过**：错误形状是文档和论坛里的说法（`-32000 Authentication required` 已在客户端与单测中按该形状分类），真实未登录帧采样及未登录时 `agy models` / `agy -p "/usage" --output-format json` 的 stdout/stderr/退出码形状仍需在独立未登录环境完成（当前开发机已登录个人账号，按合规边界不修改其登录态）。在补齐真实未登录 `/usage` 样本前，`usage.ts` 不做正则猜测，`/usage` 失败时设置页登录状态显示「未知」（引导在终端运行 `agy` 确认）。
 - **全局默认设为 Antigravity 时的退化与自动任务路由（已定，2026-12-02）**：`agy` 不可用时明确报错、不回退（D6）；IM 新建聊天明确报错（U6）；定时任务在 Phase 7 之前拒绝从 Antigravity 聊天创建或运行。全部在 Phase 5 落地。
 - **取消时对挂起权限请求的回应语义**：`agy` 1.5.21 实测（`cancel-during-permission.ndjson`）收到 `session/cancel` 后直接结束 turn 并返回 `stopReason: "cancelled"`，不要求客户端再回应挂起的 `session/request_permission`，当前 Phase 1 按此实现并抑制回应。但 ACP 规范要求取消时对挂起的权限请求回 `{ outcome: { outcome: "cancelled" } }`，未来 `agy` 升级若改为等待该回应可能导致 turn 挂起。Phase 3 接权限桥时重新评估是否需要补充 `cancelled` outcome 并重新采样验证。
 - **空闲回收后的会话续接（已在 Phase 4 实现）**：`AntigravityProcessManager` 在无活跃 turn/RPC 满 5 分钟后会关闭 stdin 回收进程，不因存在空闲的 ACP 会话而常驻进程。Phase 4 已将「进程因空闲被回收」「进程意外退出」与「应用重启」统一为同一条冷续接路径：下次发送时按需拉起新进程并对落库的 `antigravity_session_id` 调 `session/resume`（真实重启 smoke 留待 Phase 6）。

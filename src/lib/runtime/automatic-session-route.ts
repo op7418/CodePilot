@@ -17,8 +17,13 @@ import {
 import { getModelCompat, getProviderCompat } from '@/lib/runtime-compat';
 import { listManagedVirtualProviderModelGroups } from '@/lib/managed-virtual-provider-models';
 import type { SessionRouteIdentity } from '@/lib/db';
-import type { RuntimeId } from './runtime-id';
-import { isRuntimeCallSceneAllowed } from './runtime-catalog';
+import { isRuntimeId, type RuntimeId } from './runtime-id';
+import {
+  isRuntimeCallSceneAllowed,
+  requireRuntimeRegistration,
+  RuntimeCallSceneBlockedError,
+} from './runtime-catalog';
+import { getRuntime } from '@/lib/runtime';
 
 export const ASSISTANT_PROVIDER_ID_SETTING = 'assistant_provider_id';
 export const ASSISTANT_MODEL_SETTING = 'assistant_model';
@@ -355,6 +360,62 @@ export function inspectAssistantRuntimeRoute(
  * Non-assistant scenes (`bridge`, `scheduled_task`, `interactive_chat`) keep
  * following `overrides.runtimeId || getActiveChatRuntime()`.
  */
+function resolveNonAntigravityBridgeRuntimeForProvider(
+  providerId: string,
+  modelId?: string,
+): RuntimeId {
+  let supported: RuntimeId[];
+  if (providerId === 'codex_account') {
+    supported = ['codex_runtime'];
+  } else if (providerId === 'env') {
+    supported = ['claude_code'];
+  } else if (providerId === 'openai-oauth' || providerId === 'xai-oauth') {
+    supported = ['codepilot_runtime'];
+  } else {
+    const provider = getProvider(providerId);
+    if (!provider) {
+      throw new AutomaticSessionRouteError(
+        'ROUTE_UNAVAILABLE',
+        `桥接设置指定的服务商不可用（${providerId}），请在桥接设置里重新选择服务商`,
+      );
+    }
+    const providerCompat = getProviderCompat(provider);
+    const modelCompat = getModelCompat({
+      modelId: modelId || '',
+      providerCompat,
+      providerBaseUrl: provider.base_url,
+    });
+    supported = (modelCompat.supportedRuntimes ?? []).filter(isRuntimeId);
+  }
+
+  const bridgeAllowed = supported.filter(
+    (rt) => rt !== 'antigravity_runtime' && isRuntimeCallSceneAllowed(rt, 'bridge'),
+  );
+  if (bridgeAllowed.length === 0) {
+    throw new AutomaticSessionRouteError(
+      'ROUTE_UNAVAILABLE',
+      '桥接设置指定的服务商没有可用于 IM 的运行时，请在桥接设置里选择其他服务商',
+    );
+  }
+
+  const cliEnabled = getSetting('cli_enabled') !== 'false';
+  const claudeAvailable = Boolean(getRuntime('claude-code-sdk')?.isAvailable());
+  const preferredOrder: readonly RuntimeId[] =
+    cliEnabled && claudeAvailable
+      ? ['claude_code', 'codepilot_runtime', 'codex_runtime']
+      : ['codepilot_runtime', 'claude_code', 'codex_runtime'];
+
+  for (const candidate of preferredOrder) {
+    if (!bridgeAllowed.includes(candidate)) continue;
+    const driverId = requireRuntimeRegistration(candidate).driverId;
+    if (getRuntime(driverId)?.isAvailable()) return candidate;
+  }
+  for (const candidate of preferredOrder) {
+    if (bridgeAllowed.includes(candidate)) return candidate;
+  }
+  return bridgeAllowed[0];
+}
+
 export function resolveAutomaticSessionRoute(
   callScene: ProviderCallScene,
   overrides: { runtimeId?: RuntimeId; providerId?: string; modelId?: string } = {},
@@ -410,12 +471,10 @@ export function resolveAutomaticSessionRoute(
       );
     }
     if (!overrides.runtimeId && overrides.providerId && configuredGlobalRuntime === 'antigravity_runtime') {
-      runtimeId =
-        overrides.providerId === 'codex_account'
-          ? 'codex_runtime'
-          : overrides.providerId === 'env'
-            ? 'claude_code'
-            : 'codepilot_runtime';
+      runtimeId = resolveNonAntigravityBridgeRuntimeForProvider(
+        overrides.providerId,
+        overrides.modelId,
+      );
     } else {
       runtimeId = overrides.runtimeId || getActiveChatRuntime();
     }
@@ -431,9 +490,13 @@ export function resolveAutomaticSessionRoute(
     !isRuntimeCallSceneAllowed(runtimeId, callScene)
     || overrides.providerId === 'antigravity_account'
   ) {
+    const blocked = new RuntimeCallSceneBlockedError(
+      overrides.providerId === 'antigravity_account' ? 'antigravity_runtime' : runtimeId,
+      callScene,
+    );
     throw new AutomaticSessionRouteError(
       'ROUTE_UNAVAILABLE',
-      `Antigravity Runtime is not supported for ${callScene}.`,
+      blocked.message,
     );
   }
   const configuredProviderId = overrides.providerId

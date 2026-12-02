@@ -219,16 +219,22 @@ export function getPickerVisibleRuntimeIds(): readonly RegisteredRuntimeId[] {
 export class RuntimeCallSceneBlockedError extends Error {
   readonly code = 'RUNTIME_CALL_SCENE_UNSUPPORTED' as const;
   readonly runtimeId: RegisteredRuntimeId;
-  readonly callScene: ProviderCallScene;
+  readonly callScene: ProviderCallScene | 'unknown';
 
-  constructor(runtimeId: RegisteredRuntimeId, callScene: ProviderCallScene, message?: string) {
+  constructor(
+    runtimeId: RegisteredRuntimeId,
+    callScene: ProviderCallScene | 'unknown',
+    message?: string,
+  ) {
     const displayName = getRuntimeDisplayName(runtimeId, 'zh');
     const defaultMessage =
       callScene === 'bridge'
         ? `IM 不支持 ${displayName} 会话，请在桥接设置里选择其他服务商或绑定其他运行时的聊天。`
         : callScene === 'scheduled_task'
           ? `${displayName} 运行时暂不支持定时任务。`
-          : `${displayName} 运行时不支持在调用场景 "${callScene}" 下执行。`;
+          : callScene === 'unknown'
+            ? `${displayName} 运行时必须明确指定调用场景才能执行。`
+            : `${displayName} 运行时不支持在调用场景 "${callScene}" 下执行。`;
     super(message || defaultMessage);
     this.name = 'RuntimeCallSceneBlockedError';
     this.runtimeId = runtimeId;
@@ -261,7 +267,13 @@ export function assertRuntimeCallSceneAllowed(
   id: RegisteredRuntimeId,
   callScene: ProviderCallScene | undefined,
 ): void {
-  if (!callScene) return;
+  if (!callScene) {
+    const reg: RuntimeRegistration = requireRuntimeRegistration(id);
+    if (reg.allowedCallScenes.length < PROVIDER_CALL_SCENES.length) {
+      throw new RuntimeCallSceneBlockedError(id, 'unknown');
+    }
+    return;
+  }
   if (!isRuntimeCallSceneAllowed(id, callScene)) {
     throw new RuntimeCallSceneBlockedError(id, callScene);
   }

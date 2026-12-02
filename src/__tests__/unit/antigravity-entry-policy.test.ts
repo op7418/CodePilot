@@ -113,9 +113,14 @@ describe('Phase 5 — Runtime callScene catalog & D6 global-default fail-closed'
       () => assertRuntimeCallSceneAllowed('antigravity_runtime', 'scheduled_task'),
       (err: unknown) => err instanceof RuntimeCallSceneBlockedError && err.callScene === 'scheduled_task',
     );
+    // Fail-closed when callScene is omitted on a restricted runtime.
+    assert.throws(
+      () => assertRuntimeCallSceneAllowed('antigravity_runtime', undefined),
+      (err: unknown) => err instanceof RuntimeCallSceneBlockedError && err.callScene === 'unknown',
+    );
   });
 
-  it('enforces callScene gate at antigravityRuntime.stream entry before spawning agy', async () => {
+  it('enforces callScene gate at antigravityRuntime.stream entry before spawning agy (including missing callScene)', async () => {
     let clientCalls = 0;
     const runtime = createAntigravityRuntime({
       getClient: async () => {
@@ -126,19 +131,19 @@ describe('Phase 5 — Runtime callScene catalog & D6 global-default fail-closed'
       liveSessions: new Map(),
     });
 
-    for (const blockedScene of ['bridge', 'scheduled_task', 'assistant_heartbeat'] as const) {
+    for (const blockedScene of ['bridge', 'scheduled_task', 'assistant_heartbeat', undefined] as const) {
       const errMsg = await readSseError(
         runtime.stream({
           prompt: 'hello',
-          callScene: blockedScene,
+          callScene: blockedScene as never,
           sessionId: 'sess-gate-test',
           providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
           model: 'gemini-4-neon',
           workingDirectory: '/tmp',
         }),
       );
-      assert.ok(errMsg, `callScene "${blockedScene}" must emit an error event`);
-      assert.equal(clientCalls, 0, `callScene "${blockedScene}" must never touch ACP client`);
+      assert.ok(errMsg, `callScene "${String(blockedScene)}" must emit an error event`);
+      assert.equal(clientCalls, 0, `callScene "${String(blockedScene)}" must never touch ACP client`);
     }
   });
 
@@ -323,6 +328,39 @@ describe('Phase 5 — IM bridge U6/U7 gates and stateless channel bindings', () 
     assert.ok(binding.codepilotSessionId);
     assert.equal(binding.model, '');
     assert.equal(binding.providerId, undefined);
+  });
+
+  it('resolves bridge provider override via runtime-compat + cli_enabled (e.g. Claude-Code-only third-party OpenRouter Anthropic skin)', () => {
+    setSetting('agent_runtime', 'antigravity_runtime');
+    setSetting('cli_enabled', 'false');
+
+    // Third-party OpenRouter Anthropic skin (`/api`) only supports claude_code / codex_runtime,
+    // NOT codepilot_runtime. Even with cli_enabled='false', routing must NOT blindly guess
+    // codepilot_runtime by provider id.
+    const openRouterAnthropic = createProvider({
+      name: 'OpenRouter Anthropic Skin',
+      provider_type: 'openrouter',
+      protocol: 'openrouter',
+      preset_key: 'openrouter',
+      base_url: 'https://openrouter.ai/api',
+      api_key: 'sk-or-test-anthropic-skin',
+    });
+    getDb().prepare('UPDATE api_providers SET is_active = 1 WHERE id = ?').run(openRouterAnthropic.id);
+
+    const route = resolveAutomaticSessionRoute('bridge', {
+      providerId: openRouterAnthropic.id,
+      modelId: 'anthropic/claude-sonnet-4',
+    });
+    assert.equal(route.runtimeId, 'claude_code');
+    assert.equal(route.providerId, openRouterAnthropic.id);
+
+    // Unified Chinese error message when scheduled_task is blocked on Antigravity.
+    assert.throws(
+      () => resolveAutomaticSessionRoute('scheduled_task'),
+      (err: unknown) =>
+        err instanceof AutomaticSessionRouteError
+        && err.message.includes('Antigravity 运行时暂不支持定时任务'),
+    );
   });
 });
 

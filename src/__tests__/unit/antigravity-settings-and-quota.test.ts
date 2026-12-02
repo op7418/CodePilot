@@ -141,6 +141,7 @@ describe('Phase 5 — Antigravity /usage quota parser (D5 + U2)', () => {
 describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () => {
   const savedDisabled = process.env.ANTIGRAVITY_DISABLED;
   const savedBin = process.env.ANTIGRAVITY_BIN;
+  const savedRollout = process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
   const tempDirs: string[] = [];
 
   afterEach(async () => {
@@ -150,6 +151,8 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
     else process.env.ANTIGRAVITY_DISABLED = savedDisabled;
     if (savedBin === undefined) delete process.env.ANTIGRAVITY_BIN;
     else process.env.ANTIGRAVITY_BIN = savedBin;
+    if (savedRollout === undefined) delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+    else process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = savedRollout;
     await __resetAntigravityManagerForTest();
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
@@ -165,7 +168,28 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
     return binPath;
   }
 
+  it('rejects GET /api/antigravity/status with 404 when rollout is disabled and never runs agy or /usage', async () => {
+    const fakeBin = createFakeAgyBinary('1.5.21');
+    delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+    delete process.env.ANTIGRAVITY_DISABLED;
+    process.env.ANTIGRAVITY_BIN = fakeBin;
+    await __resetAntigravityManagerForTest();
+
+    let usageCalls = 0;
+    __setAntigravityUsageFetcherForTest(async () => {
+      usageCalls += 1;
+      return { ok: false, reason: 'unavailable', snapshot: null };
+    });
+
+    const res = await getAntigravityStatus(
+      new NextRequest('http://localhost:3000/api/antigravity/status?includeUsage=1'),
+    );
+    assert.equal(res.status, 404);
+    assert.equal(usageCalls, 0, 'rollout-disabled status endpoint must never invoke /usage or agy');
+  });
+
   it('never spawns real agy when ANTIGRAVITY_DISABLED=1 and returns not_installed + null tier/usage', async () => {
+    process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
     process.env.ANTIGRAVITY_DISABLED = '1';
     delete process.env.ANTIGRAVITY_BIN;
     await __resetAntigravityManagerForTest();
@@ -189,6 +213,7 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
 
   it('reports installed_idle path/version, null tier before any session, and tier only after ACP session reports one', async () => {
     const fakeBin = createFakeAgyBinary('1.5.21');
+    process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
     delete process.env.ANTIGRAVITY_DISABLED;
     process.env.ANTIGRAVITY_BIN = fakeBin;
     await __resetAntigravityManagerForTest();
@@ -223,15 +248,16 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
     assert.equal(afterBody.usage, null);
   });
 
-  it('classifies auth_required from /usage as loginStatus signed_out with null usage', async () => {
+  it('reports loginStatus unknown with null usage when /usage is unavailable (no speculative auth regex)', async () => {
     const fakeBin = createFakeAgyBinary('1.5.21');
+    process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
     delete process.env.ANTIGRAVITY_DISABLED;
     process.env.ANTIGRAVITY_BIN = fakeBin;
     await __resetAntigravityManagerForTest();
 
     __setAntigravityUsageFetcherForTest(async () => ({
       ok: false,
-      reason: 'auth_required',
+      reason: 'unavailable',
       snapshot: null,
     }));
 
@@ -240,8 +266,12 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
     );
     const body = await res.json();
     assert.equal(body.installed, true);
-    assert.equal(body.loginStatus, 'signed_out');
+    assert.equal(body.loginStatus, 'unknown');
     assert.equal(body.usage, null);
+
+    // Static guard: usage.ts must not keep speculative unauthenticated regexes.
+    const usageSrc = stripComments(readSrc('lib/antigravity/usage.ts'));
+    assert.doesNotMatch(usageSrc, /looksUnauthenticated/);
   });
 });
 
@@ -279,13 +309,28 @@ describe('Phase 5 — Contract-driven UI capabilities & compliance checks', () =
     assert.doesNotMatch(src, /lostEvent\.message/);
   });
 
-  it('ProviderManager Antigravity card points to official install docs and never provides an in-app login button', () => {
+  it('ProviderManager gates Antigravity card & fetches on rollout, only requests /usage on mount or refresh, and has no in-app login button', () => {
     const src = stripComments(readSrc('components/settings/ProviderManager.tsx'));
+    assert.match(src, /const antigravityRolloutEnabled = isRuntimeRolloutEnabled\(['"]antigravity_runtime['"]\)/);
+    assert.match(src, /\{antigravityRolloutEnabled && \(\(\) => \{/);
+    assert.match(src, /antigravityRolloutEnabled\s*\?\s*fetch\(/);
+    assert.match(src, /if \(!antigravityRolloutEnabled\) return;/);
+    // D5: initial load requests includeUsage=1; provider-changed refreshes status only (no /usage).
+    assert.match(src, /void fetchHarnessStatus\(\{ includeAntigravityUsage: true \}\)/);
+    assert.match(src, /const handler = \(\) => \{\s*void fetchHarnessStatus\(\{ includeAntigravityUsage: false \}\);\s*\};/);
     assert.match(src, /data-testid="antigravity-harness-card"/);
     assert.match(src, /https:\/\/antigravity\.google\/docs\//);
     assert.match(src, /AntigravityQuotaWidget/);
     assert.match(src, /provider\.harness\.antigravityLoginInTerminal/);
     assert.doesNotMatch(src, /handleAntigravityLogin|\/api\/antigravity\/login/);
+  });
+
+  it('MessageInput lets leading / commands pass verbatim on non-projecting runtimes (harness slash commands remain usable)', () => {
+    const messageInputSrc = stripComments(readSrc('components/chat/MessageInput.tsx'));
+    const slashHookSrc = stripComments(readSrc('hooks/useSlashCommands.ts'));
+    assert.match(messageInputSrc, /disableSlashPopover:\s*!projectsCodePilotCapabilities/);
+    assert.match(messageInputSrc, /if \(!hasFiles && projectsCodePilotCapabilities\)/);
+    assert.match(slashHookSrc, /!\(disableSlashPopover && trigger\.mode !== ['"]file['"]\)/);
   });
 
   it('RuntimePanel, RuntimeSelector, and ModelSelectorDropdown all wire AntigravityFirstUseDialog', () => {

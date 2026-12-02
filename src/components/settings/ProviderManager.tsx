@@ -21,6 +21,7 @@ import { ProviderCard, type ProviderCardStatus, type ProviderCardInfoRow } from 
 import { CodexQuotaWidget } from "./CodexQuotaWidget";
 import { AntigravityQuotaWidget } from "./AntigravityQuotaWidget";
 import type { AntigravityStatusResponse } from "@/app/api/antigravity/status/route";
+import { isRuntimeRolloutEnabled } from "@/lib/runtime/runtime-catalog";
 import {
   Dialog,
   DialogContent,
@@ -189,7 +190,9 @@ export function ProviderManager() {
   const [codexLoggingIn, setCodexLoggingIn] = useState(false);
   const [codexError, setCodexError] = useState<string | null>(null);
 
-  // Antigravity Harness state — read once on Settings load + manual refresh only (D5).
+  // Antigravity Harness state — gated on rollout and read ONLY on initial
+  // Settings page load + manual Refresh click (D5).
+  const antigravityRolloutEnabled = isRuntimeRolloutEnabled('antigravity_runtime');
   const [antigravityStatus, setAntigravityStatus] = useState<AntigravityStatusResponse | null>(null);
   const [refreshingAntigravityQuota, setRefreshingAntigravityQuota] = useState(false);
 
@@ -393,20 +396,32 @@ export function ProviderManager() {
   // Fetch Harness CLI statuses + Codex Account state + rate limits.
   // Re-runs on provider-changed events so login / logout updates the cards
   // without a page refresh. Never polls in the background.
-  const fetchHarnessStatus = useCallback(async () => {
+  // D5: `/api/antigravity/status?includeUsage=1` runs ONLY on initial Settings
+  // load or explicit Refresh click — `provider-changed` refreshes status
+  // without `includeUsage=1` so editing unrelated providers never spawns `agy`.
+  // When Antigravity rollout is disabled, no Antigravity request is issued at all.
+  const fetchHarnessStatus = useCallback(async (opts?: { includeAntigravityUsage?: boolean }) => {
+    const includeAgyUsage = opts?.includeAntigravityUsage === true;
     try {
       const [claudeRes, codexStatusRes, accRes, rlRes, agyRes] = await Promise.all([
         fetch('/api/claude-status', { cache: 'no-store' }),
         fetch('/api/codex/status', { cache: 'no-store' }),
         fetch('/api/codex/account', { cache: 'no-store' }),
         fetch('/api/codex/rate-limits', { cache: 'no-store' }),
-        fetch('/api/antigravity/status?includeUsage=1', { cache: 'no-store' }),
+        antigravityRolloutEnabled
+          ? fetch(
+              includeAgyUsage
+                ? '/api/antigravity/status?includeUsage=1'
+                : '/api/antigravity/status',
+              { cache: 'no-store' },
+            )
+          : Promise.resolve(null),
       ]);
       const claudeJson = claudeRes.ok ? await claudeRes.json() : null;
       const codexStatusJson = codexStatusRes.ok ? await codexStatusRes.json() : null;
       const accJson = accRes.ok ? await accRes.json() : null;
       const rlJson = rlRes.ok ? await rlRes.json() : null;
-      const agyJson = agyRes.ok ? (await agyRes.json() as AntigravityStatusResponse) : null;
+      const agyJson = agyRes?.ok ? (await agyRes.json() as AntigravityStatusResponse) : null;
       if (claudeJson) {
         setClaudeCliStatus({
           connected: !!claudeJson.connected,
@@ -429,11 +444,19 @@ export function ProviderManager() {
         setCodexRateLimits(null);
         setCodexRateLimitsFetchedAt(null);
       }
-      if (agyJson) setAntigravityStatus(agyJson);
+      if (agyJson) {
+        setAntigravityStatus((prev) =>
+          includeAgyUsage || !prev?.usage
+            ? agyJson
+            : { ...agyJson, usage: prev.usage, fetchedAt: prev.fetchedAt },
+        );
+      }
     } catch { /* best effort — keep stale state */ }
-  }, []);
+  }, [antigravityRolloutEnabled]);
 
-  const fetchCodexAccount = fetchHarnessStatus;
+  const fetchCodexAccount = useCallback(() => {
+    return fetchHarnessStatus({ includeAntigravityUsage: false });
+  }, [fetchHarnessStatus]);
 
   const handleRefreshCodexQuota = useCallback(async () => {
     setRefreshingCodexQuota(true);
@@ -453,6 +476,7 @@ export function ProviderManager() {
   }, []);
 
   const handleRefreshAntigravityQuota = useCallback(async () => {
+    if (!antigravityRolloutEnabled) return;
     setRefreshingAntigravityQuota(true);
     try {
       const agyRes = await fetch('/api/antigravity/status?includeUsage=1&refresh=1', { cache: 'no-store' });
@@ -461,10 +485,10 @@ export function ProviderManager() {
     } catch { /* best effort — keep stale state */ } finally {
       setRefreshingAntigravityQuota(false);
     }
-  }, []);
+  }, [antigravityRolloutEnabled]);
   useEffect(() => {
-    void fetchHarnessStatus();
-    const handler = () => { void fetchHarnessStatus(); };
+    void fetchHarnessStatus({ includeAntigravityUsage: true });
+    const handler = () => { void fetchHarnessStatus({ includeAntigravityUsage: false }); };
     window.addEventListener('provider-changed', handler);
     return () => window.removeEventListener('provider-changed', handler);
   }, [fetchHarnessStatus]);
@@ -1334,11 +1358,11 @@ export function ProviderManager() {
                   />
                 )}
 
-                {/* Antigravity Harness card — detected path & version, login status,
-                    observed tier (only when a real ACP session reported one),
+                {/* Antigravity Harness card — gated on rollout; detected path & version,
+                    login status, observed tier (only when a real ACP session reported one),
                     on-demand Gemini quota (D5). Never renders a login button in
                     CodePilot; directs user to official install docs or terminal `agy`. */}
-                {(() => {
+                {antigravityRolloutEnabled && (() => {
                   const agyInstalled = antigravityStatus?.installed === true;
                   const agySignedIn = agyInstalled && antigravityStatus?.loginStatus === 'signed_in';
                   const agySignedOut = agyInstalled && antigravityStatus?.loginStatus === 'signed_out';

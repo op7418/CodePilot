@@ -79,6 +79,8 @@ describe('Phase 2 — Quota & rate-limit monitoring boundary', () => {
       /setInterval\s*\([^)]*(?:antigravity|handleRefreshAntigravityQuota)/i,
     );
     assert.match(providerMgrSrc, /handleRefreshAntigravityQuota/);
+    assert.match(providerMgrSrc, /isRuntimeRolloutEnabled\(['"]antigravity_runtime['"]\)/);
+    assert.match(providerMgrSrc, /includeAntigravityUsage:\s*false/);
     assert.match(widgetSrc, /provider\.antigravityQuota\.sourceJustNow/);
     assert.match(widgetSrc, /provider\.codexQuota\.refresh/);
   });

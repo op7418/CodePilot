@@ -9,6 +9,7 @@ import {
   type AntigravityUsageSnapshot,
 } from '@/lib/antigravity/usage';
 import type { AntigravityAvailability } from '@/lib/antigravity/types';
+import { isRuntimeRolloutEnabled } from '@/lib/runtime/runtime-catalog';
 
 export interface AntigravityStatusResponse {
   readonly installed: boolean;
@@ -59,6 +60,13 @@ function extractVersion(availability: AntigravityAvailability): string | null {
  *   `_meta.antigravity.tier` responses; `null` when no session has opened.
  */
 export async function GET(request: NextRequest) {
+  if (!isRuntimeRolloutEnabled('antigravity_runtime')) {
+    return NextResponse.json(
+      { error: 'Antigravity Runtime is not enabled in this build.' },
+      { status: 404, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
   const includeUsage = request.nextUrl.searchParams.get('includeUsage') === '1';
   const shouldRefresh = request.nextUrl.searchParams.get('refresh') === '1';
   const availability = shouldRefresh
@@ -83,8 +91,6 @@ export async function GET(request: NextRequest) {
     if (res.ok) {
       loginStatus = 'signed_in';
       usage = res.snapshot;
-    } else if (res.reason === 'auth_required') {
-      loginStatus = 'signed_out';
     } else if (tier) {
       loginStatus = 'signed_in';
     }

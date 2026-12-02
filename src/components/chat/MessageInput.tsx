@@ -493,6 +493,7 @@ export function MessageInput({
       ensureMentionOrder(mention.path);
     },
     isStreaming: !!isStreaming,
+    disableSlashPopover: !projectsCodePilotCapabilities,
   });
 
   // Assistant trigger on first focus
@@ -777,7 +778,9 @@ export function MessageInput({
     if (disabled) abortComposerSubmit('composer-disabled');
 
     // Check if it's a direct slash command typed in the input.
-    if (!hasFiles) {
+    // On non-projecting runtimes (e.g. Antigravity), let leading `/...` text
+    // pass through verbatim so the harness's own slash commands still work.
+    if (!hasFiles && projectsCodePilotCapabilities) {
       const slashResult = resolveDirectSlash(finalContent);
       if (slashResult.action === 'immediate_command' || slashResult.action === 'set_badge' || slashResult.action === 'unknown_slash_badge') {
         // Slash commands must NOT execute or queue during streaming —
@@ -839,7 +842,7 @@ export function MessageInput({
     // Note: nothing to clear post-await — text, dirs, and cliBadge were all
     // cleared optimistically above, and we must NOT re-clear (the user may have
     // typed the next message while the turn streamed, and that must survive).
-  }, [inputValue, mentionNodeTypes, directoryRefs, onSend, onCommand, disabled, isStreaming, popover, badges, cliBadge, addBadgeWithOrder, clearBadgesWithOrder, setCliBadge, setInputValue, fetchDirectorySummary, fetchMentionFileAttachment, blockingReasonIds]);
+  }, [inputValue, mentionNodeTypes, directoryRefs, onSend, onCommand, disabled, isStreaming, popover, badges, cliBadge, addBadgeWithOrder, clearBadgesWithOrder, setCliBadge, setInputValue, fetchDirectorySummary, fetchMentionFileAttachment, blockingReasonIds, projectsCodePilotCapabilities]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {

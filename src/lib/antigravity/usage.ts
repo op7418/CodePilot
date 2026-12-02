@@ -42,7 +42,7 @@ export interface AntigravityUsageSnapshot {
 
 export type AntigravityUsageFetchResult =
   | { readonly ok: true; readonly snapshot: AntigravityUsageSnapshot }
-  | { readonly ok: false; readonly reason: 'not_installed' | 'auth_required' | 'unavailable'; readonly snapshot: null };
+  | { readonly ok: false; readonly reason: 'not_installed' | 'unavailable'; readonly snapshot: null };
 
 interface RawUsageBucket {
   id?: unknown;
@@ -147,12 +147,10 @@ export function parseAntigravityUsageOutput(
   };
 }
 
-function looksUnauthenticated(stdout: string, stderr: string): boolean {
-  const combined = `${stdout}\n${stderr}`;
-  return /authentication\s+required|not\s+logged\s+in|not\s+authenticated|please\s+(?:log\s*in|sign\s*in)|run\s+`?agy`?\s+to\s+(?:log\s*in|authenticate)/i.test(
-    combined,
-  );
-}
+// Note: Unauthenticated `/usage` output has not yet been captured on a real
+// logged-out machine (see docs/exec-plans/active/antigravity-runtime.md).
+// Until a real fixture exists, failed `/usage` invocations report `unavailable`
+// (and UI displays `unknown` login status) rather than guessing via regexes.
 
 // ---------------------------------------------------------------------------
 // Observed session tier store (populated strictly by real ACP sessions)
@@ -225,7 +223,6 @@ export async function fetchAntigravityUsage(opts?: {
 
   return new Promise<AntigravityUsageFetchResult>((resolve) => {
     let stdout = '';
-    let stderr = '';
     let settled = false;
     const finish = (result: AntigravityUsageFetchResult) => {
       if (settled) return;
@@ -236,7 +233,7 @@ export async function fetchAntigravityUsage(opts?: {
     let child;
     try {
       child = spawn(launch.command, [...launch.args], {
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', 'ignore'],
         env: buildAntigravityAcpEnv(),
         windowsHide: true,
       });
@@ -254,19 +251,12 @@ export async function fetchAntigravityUsage(opts?: {
     child.stdout?.on('data', (chunk: Buffer | string) => {
       if (stdout.length < 256 * 1024) stdout += chunk.toString();
     });
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      if (stderr.length < 32 * 1024) stderr += chunk.toString();
-    });
     child.on('error', () => {
       clearTimeout(timer);
       finish({ ok: false, reason: 'unavailable', snapshot: null });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      if (looksUnauthenticated(stdout, stderr)) {
-        finish({ ok: false, reason: 'auth_required', snapshot: null });
-        return;
-      }
       if (code !== 0) {
         finish({ ok: false, reason: 'unavailable', snapshot: null });
         return;
