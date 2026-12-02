@@ -9,6 +9,7 @@ import { buildCodexProviderModelGroup } from '@/lib/codex/models';
 import {
   ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
   buildAntigravityProviderModelGroup,
+  DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS,
   isAllowedAntigravityModelId,
   matchesAntigravityCatalogModel,
 } from '@/lib/antigravity/models';
@@ -55,7 +56,9 @@ export async function validateRuntimeRoute(
     let group: Awaited<ReturnType<typeof fetchAntigravityModels>>;
     try {
       group = await fetchAntigravityModels(
-        isServerRecoverySafeMode() ? { cacheOnly: true } : { timeoutMs: 2500 },
+        isServerRecoverySafeMode()
+          ? { cacheOnly: true }
+          : { timeoutMs: DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS },
       );
     } catch {
       // `agy models` timed out, exited non-zero, or auth failed — report

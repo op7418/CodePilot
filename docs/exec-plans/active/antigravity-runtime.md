@@ -2,7 +2,7 @@
 
 > 创建时间：2026-12-02
 > 最后更新：2026-12-02
-> 状态：🔄 Phase 5（入口策略 U6/U7/D6、设置页 Harness 账号与 Gemini 额度、首次使用条款提示、扩展页与 Composer 契约驱动能力说明及 UI 截图留证）完成（2026-12-02）；准备进入 Phase 6（边界测试、guardrail 与 9 项真实 smoke）
+> 状态：🔄 Phase 6（`antigravity-boundary.test.ts`、回写 `docs/guardrails/Runtime.md`、Rollout 门控与 D5 浏览器实测、真实 `agy` 1.5.21 smoke 与逐帧审计）完成（2026-12-02；#9b 未登录子项因不动本机登录态留待独立未登录环境，选择器暂保持 `exposedInPicker: false` 待复核确认后放开）；准备进入 Phase 7（定时任务）
 > 协议事实与帧样本：[docs/research/antigravity-acp-poc/](../../research/antigravity-acp-poc/README.md)
 > 条款依据：[external-facts.md](../../external-facts.md)「Google Antigravity 条款」与「Antigravity CLI `agy` 1.5.21」
 
@@ -94,7 +94,7 @@
 | 3 | 事件映射与权限确认 | ✅ 完成（2026-12-02） | 补采 3 份样本并完成流式映射、权限桥、4 档切换、附件与中断接线（离线 contract tests 全绿；`exposedInPicker: false` + `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1` 同时门控前端选择器与服务端 HTTP 入口，待 Phase 4/5 收口后放开；真实对话 smoke 留待 Phase 6） |
 | 4 | 会话续接 | ✅ 完成（2026-12-02） | `chat_sessions.antigravity_session_id` 增量迁移与 `session-store.ts` 接入完成；`session/new` 后立即落库，崩溃/空闲回收/重启后只调 `session/resume` 续接；丢失会话明示「Antigravity 里的这段会话找不到了」并由用户确认开启带分界标记的新会话；删除聊天不动 `agy` 记录（离线 contract tests 全绿；重启后真实对话 smoke 留待 Phase 6） |
 | 5 | 设置页、能力说明、文案、额度 | ✅ 完成（2026-12-02） | 入口策略 U6/U7/D6 落地（`allowedCallScenes`、IM 无状态绑定与 `/bind` 拦截、定时任务暂拒、全局默认 fail-closed）；设置页「Harness 账号」Antigravity 区块与按需 Gemini `/usage` 额度（D5）、首次条款提示、扩展页与 Composer 契约驱动「不支持」提示、双语文案与 4 张页面截图留证（[`screenshots/`](./screenshots/)）完成；选择器保持 `exposedInPicker: false` + `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1` 门控，待 Phase 6 真实 smoke 通过后放开 |
-| 6 | 边界测试、guardrail、真实 smoke | 📋 待开始 | 9 项 smoke 记录在案 |
+| 6 | 边界测试、guardrail、真实 smoke | ✅ 完成（2026-12-02） | `antigravity-boundary.test.ts`（静态 + 行为反例）与 `docs/guardrails/Runtime.md` §2.9 落盘；浏览器实测 Rollout 关/开与 D5；真实 `agy` 1.5.21 跑通 #1–#8、#9a（缺 `agy`）、四档权限与 45/384 帧零违规审计（#9b 未登录因不改本机登录态留待独立环境；结果见下方 Smoke Ledger） |
 | 7 | 定时任务 | 📋 待开始 | 到点自动在 Antigravity 会话里跑一轮 |
 | 8 | 定时任务会话模式、统一路由切换决策 | 📋 待开始 | 任务可选新会话 / 续接 / 每次新上下文；换运行时、模型、档位的结果在所有入口一致 |
 
@@ -187,26 +187,27 @@
 
 ### Phase 6 — 边界测试、guardrail、真实 smoke
 
-- [ ] 新增 `antigravity-boundary.test.ts`（参照 `quota-monitoring-boundary.test.ts` 的静态断言方式）：
+- [x] 新增 `antigravity-boundary.test.ts`（参照 `quota-monitoring-boundary.test.ts` 的静态断言方式）：
   - `src/lib/antigravity/` 不 import provider proxy、provider resolver、提示词编译、CodePilot MCP 装配、历史重放相关模块。
   - 源码里不出现 `.gemini`、钥匙串访问、`systemPrompt`、`session/list`，以及 `agy acp --help` 里的内部参数名。`dangerously-skip-permissions` 只允许出现在参数白名单常量里。
   - 权限桥里没有任何自动回「允许」的分支。
   - 所有 `mcpServers` 字面量都是空数组。
   - spawn 参数只来自白名单常量。
-- [ ] 行为测试跑反例：同一条用户消息在 CodePilot 运行时会带上能力提示，在 Antigravity 运行时发出的帧里只有原文。
-- [ ] 把「合规边界」表回写成 `docs/guardrails/Runtime.md` 的一节，并更新开头「三条运行路径」的表述。U1（新增运行时只用自带模型）已在 2026-12-02 记入该文件的设计决策日志，这里补上对应的回归测试名。
-- [ ] 真实 smoke，结果逐条记入下表。固定 9 项（`new-runtime-playbook` 提到的固定清单正文在仓库里没找到，这里按 Antigravity 的实际能力列）：
-  1. 纯文本 turn，标题和上下文占用正确显示
-  2. 写文件 + 跑命令，逐个允许，diff 可见
-  3. 拒绝一次写文件，界面显示「已拒绝，本轮结束」
-  4. 权限挂起时取消；生成文本途中取消
-  5. 退出并重开 CodePilot 后续聊，`agy` 记得上文
-  6. 图片附件和文件附件
-  7. 会话中切换模型和思考强度
-  8. 两个聊天同时跑，互不串台
-  9. 反例：卸掉 PATH 里的 `agy`、退出登录后各发一次，错误提示真实且没有回退到其他运行时
-- [ ] 权限档位另跑四条：四个档位各发一次「写文件 + 跑命令」，记录各自出现了几次权限请求；模型列表里没有 Claude。
-- [ ] smoke 期间录帧，按「怎么验收」第 1、2 条检查后把结论记在这里。
+- [x] 行为测试跑反例：同一条用户消息在 CodePilot 运行时会带上能力提示，在 Antigravity 运行时发出的帧里只有原文。
+- [x] 把「合规边界」表回写成 `docs/guardrails/Runtime.md` 的一节（§2.9），并更新开头「四条运行路径」的表述。U1（新增运行时只用自带模型）已在 2026-12-02 记入该文件的设计决策日志，并补上对应的回归测试名。
+- [x] 真实 smoke，结果逐条记入下表（macOS arm64、真实 `agy` 1.5.21 + 隔离 DB 的 CodePilot dev server；临时会话 19 条已用 `agy conversations clean` 清理；顺手修复真实 smoke 暴露的 `agy models` 2.5s 冷启动超时→10s、`RuntimePanel` rollout 门控遗漏、`usage.ts` StrictMode `globalThis` 单航班合并、`process-manager.ts` 跨 bundle 单例与 `status/route.ts` `/usage` 失败不复用旧 tier）：
+  1. ✅ 纯文本 turn，标题（`session_info_update.title` → `Codeword Memory Test`）和上下文占用（`usage`）正确显示并落库
+  2. ✅ 写文件 + 跑命令，逐个允许（`Write`、`Bash` 共 2 次），diff/内容可见，`smoke2.txt` 写入 `ALPHA-2`
+  3. ✅ 拒绝一次写文件，界面收到「已拒绝，本轮结束。」且无 error 事件，文件未写入
+  4. ✅ 权限挂起时取消（文件未写入）；生成文本途中取消（收到 355 字符后干净中断）
+  5. ✅ 杀死并重启 CodePilot dev server 后续聊，`session/resume` 准确回忆上文口令 `MANGO-7419`
+  6. ✅ 图片附件（64×64 纯红 PNG）和文件附件（`smoke6-attach.txt`），模型准确识别红色与 `PINEAPPLE-88`
+  7. ✅ 会话中通过 `PATCH /api/chat/sessions/[id]/route` 从 `gemini-4-neon`（`low`）切换到 `gemini-4-carbon`（`high`），续聊准确回忆 `ZEBRA-77`
+  8. ✅ 两个聊天并发共用同一 `agy acp` 进程，各自回忆 `FALCON-11` 与 `OTTER-22`，互不串台
+  9. ⚠️ 反例：#9a 模拟缺 `agy`（`ANTIGRAVITY_DISABLED=1`）返回明确 `agy` 不可用报错且 0 回退；#9b 退出登录子项未在本机执行（合规边界 #2 不动个人登录态，`-32000` 分类继续由离线 contract test 覆盖，待独立未登录环境补测）
+- [x] 权限档位另跑四条（写文件 + `cat` 命令）：`default` 2 次权限（Write+Bash，写入成功）、`auto_review` 1 次权限（Write，Bash 由 `agy` 自动放行，写入成功）、`plan` 1 次权限（仅只读 Bash，目标文件未写入）、`full_access` 0 次权限（`--dangerously-skip-permissions` 进程，写入成功）；`/api/providers/models?runtime=antigravity_runtime` 返回 6 个 `gemini-*` 模型、0 个 Claude 模型。
+- [x] 浏览器实测 Rollout 门控与 D5：Rollout 关闭时 `/settings/providers` 与 `/settings/runtime` 均 0 张 Antigravity 卡片、0 次 `/api/antigravity/status` 请求、直调返回 404 且 0 次拉起 `agy`；Rollout 开启时首次加载拉起 1 次真实 `agy -p /usage`，2 次 `provider-changed` 均不触发 `/usage` 且保留已有额度，点刷新后触发第 2 次。
+- [x] smoke 期间透明记录全部 `argv` 与 ACP 帧（45 条 c2s、384 条 s2c），逐条审计通过：所有 `argv` 均在 5 项白名单内；`clientInfo` 为 `codepilot` / `CodePilot` / 真实版本号且 `fs`/`terminal` 均为 `false`；全部 `session/new`（13 次）与 `session/resume`（1 次）的 `mcpServers` 均为 `[]`；全部 `session/prompt`（17 次）仅含用户原文/附件；0 次 `systemPrompt`、0 次 `session/list`、0 次 `session/load`。
 
 ### Phase 7 — 定时任务
 
@@ -255,4 +256,4 @@
 | 日期 | 环境 | 场景 | 结果 | 证据 |
 |---|---|---|---|---|
 | 2026-12-02 | macOS arm64，`agy` 1.5.21，探针脚本（不是 CodePilot） | 握手、文本、工具允许 / 拒绝、取消、resume / load、配置切换、图片、文件、双会话并行、headless、`/usage`、跳过权限参数 | ✅ 协议层通过 | `docs/research/antigravity-acp-poc/fixtures/` |
-| _待实施_ | CodePilot dev | 9 项 smoke | ⏳ | |
+| 2026-12-02 | macOS arm64，CodePilot dev（隔离 DB）+ 真实 `agy` 1.5.21 | 真实 smoke #1–#8、#9a（缺 `agy`）、四档权限对比、浏览器 Rollout 关/开与 D5 `/usage`、全量 `argv` 与 ACP 帧审计（45 c2s / 384 s2c） | ✅ 通过（#9b 未登录因合规边界不动本机登录态，留待独立未登录环境） | 详见上方 Phase 6 清单（19 条临时会话已用 `agy conversations clean` 清理） |

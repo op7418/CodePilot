@@ -606,36 +606,51 @@ export class AntigravityProcessManager {
   }
 }
 
-// ── Default process-wide singleton ──────────────────────────────────
+// ── Default process-wide singleton (shared across Next route bundles) ──
 
-let defaultManager = new AntigravityProcessManager();
+const PROCESS_MANAGER_KEY = Symbol.for('codepilot.antigravity.process-manager.v1');
+
+function getDefaultManager(): AntigravityProcessManager {
+  const holder = globalThis as typeof globalThis & {
+    [PROCESS_MANAGER_KEY]?: AntigravityProcessManager;
+  };
+  if (!holder[PROCESS_MANAGER_KEY]) {
+    holder[PROCESS_MANAGER_KEY] = new AntigravityProcessManager();
+  }
+  return holder[PROCESS_MANAGER_KEY]!;
+}
 
 export function getAntigravityAcpClient(
   profile: AntigravityProcessProfile = 'plain',
 ): Promise<ManagedAntigravityProcess> {
-  return defaultManager.getClient(profile);
+  return getDefaultManager().getClient(profile);
 }
 
 export function getAntigravityAvailability(): AntigravityAvailability {
-  return defaultManager.getAvailability();
+  return getDefaultManager().getAvailability();
 }
 
 export function refreshAntigravityAvailability(): AntigravityAvailability {
-  return defaultManager.refreshAvailability();
+  return getDefaultManager().refreshAvailability();
 }
 
 export function disposeAntigravityAcpProfile(
   profile: AntigravityProcessProfile,
 ): Promise<void> {
-  return defaultManager.disposeProfile(profile);
+  return getDefaultManager().disposeProfile(profile);
 }
 
 export function disposeAntigravityAcpProcesses(): Promise<void> {
-  return defaultManager.disposeAll();
+  return getDefaultManager().disposeAll();
 }
 
 export async function __resetAntigravityManagerForTest(): Promise<void> {
-  await defaultManager.disposeAll();
+  const holder = globalThis as typeof globalThis & {
+    [PROCESS_MANAGER_KEY]?: AntigravityProcessManager;
+  };
+  if (holder[PROCESS_MANAGER_KEY]) {
+    await holder[PROCESS_MANAGER_KEY]!.disposeAll();
+  }
   resetAntigravityBinaryCacheForTests();
-  defaultManager = new AntigravityProcessManager();
+  holder[PROCESS_MANAGER_KEY] = new AntigravityProcessManager();
 }

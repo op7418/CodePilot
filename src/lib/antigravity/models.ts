@@ -152,7 +152,11 @@ export function matchesAntigravityCatalogModel(
 const CACHE_TTL_MS = 5 * 60_000;
 const SESSION_CONFIG_TTL_MS = 5 * 60_000;
 const MAX_SESSION_CONFIG_ENTRIES = 64;
-const DEFAULT_FETCH_TIMEOUT_MS = 2_500;
+/**
+ * Real `agy models` cold CLI startup + network fetch takes ~3.5–5s on macOS;
+ * 10s bounds cold discovery while preventing false timeouts on first load.
+ */
+export const DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS = 10_000;
 const FAILURE_COOLDOWN_MS = 5_000;
 
 export interface AntigravityDiscoveredModel {
@@ -500,7 +504,7 @@ export async function listAntigravityModels(
   }
 
   const generation = cacheGeneration;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS;
 
   const entry: { generation: number; promise: Promise<readonly AntigravityDiscoveredModel[]> } = {
     generation,

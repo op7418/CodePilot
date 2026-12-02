@@ -160,6 +160,7 @@ const OBSERVED_TIER_KEY = Symbol.for('codepilot.antigravity.observed-tier.v1');
 
 interface ObservedTierState {
   tier: AcpTierInfo | null;
+  inFlightUsage: Promise<AntigravityUsageFetchResult> | null;
 }
 
 function getTierState(): ObservedTierState {
@@ -167,7 +168,7 @@ function getTierState(): ObservedTierState {
     [OBSERVED_TIER_KEY]?: ObservedTierState;
   };
   if (!holder[OBSERVED_TIER_KEY]) {
-    holder[OBSERVED_TIER_KEY] = { tier: null };
+    holder[OBSERVED_TIER_KEY] = { tier: null, inFlightUsage: null };
   }
   return holder[OBSERVED_TIER_KEY]!;
 }
@@ -202,6 +203,7 @@ export function __setAntigravityUsageFetcherForTest(
   fn: UsageFetcherOverride | null,
 ): void {
   usageFetcherOverride = fn;
+  getTierState().inFlightUsage = null;
 }
 
 export async function fetchAntigravityUsage(opts?: {
@@ -209,6 +211,10 @@ export async function fetchAntigravityUsage(opts?: {
 }): Promise<AntigravityUsageFetchResult> {
   if (usageFetcherOverride) {
     return usageFetcherOverride();
+  }
+  const state = getTierState();
+  if (state.inFlightUsage) {
+    return state.inFlightUsage;
   }
   if (isServerRecoverySafeMode()) {
     return { ok: false, reason: 'unavailable', snapshot: null };
@@ -221,7 +227,7 @@ export async function fetchAntigravityUsage(opts?: {
   const timeoutMs = opts?.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS;
   const launch = buildAntigravityLaunch(binary, ANTIGRAVITY_ALLOWED_ARGS.usage);
 
-  return new Promise<AntigravityUsageFetchResult>((resolve) => {
+  const runPromise = new Promise<AntigravityUsageFetchResult>((resolve) => {
     let stdout = '';
     let settled = false;
     const finish = (result: AntigravityUsageFetchResult) => {
@@ -269,4 +275,13 @@ export async function fetchAntigravityUsage(opts?: {
       finish({ ok: true, snapshot });
     });
   });
+
+  state.inFlightUsage = runPromise;
+  try {
+    return await runPromise;
+  } finally {
+    if (state.inFlightUsage === runPromise) {
+      state.inFlightUsage = null;
+    }
+  }
 }

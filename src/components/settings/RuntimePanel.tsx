@@ -629,9 +629,11 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
         fetch("/api/providers/options?providerId=env"),
         fetch("/api/providers/models?runtime=auto"),
         fetch("/api/providers/options?providerId=__global__"),
-        fetch("/api/antigravity/status", { cache: "no-store" }),
+        antigravityRolloutEnabled
+          ? fetch("/api/antigravity/status", { cache: "no-store" })
+          : Promise.resolve(null),
       ]);
-      if (agyRes.ok) {
+      if (agyRes?.ok) {
         setAntigravityStatus((await agyRes.json()) as AntigravityStatusResponse);
       }
 
@@ -774,7 +776,7 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [antigravityRolloutEnabled]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -1361,42 +1363,44 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
               />
             )}
           />
-          <EnginePickerCard
-            engine="antigravity_runtime"
-            selected={effectiveRuntime === "antigravity_runtime"}
-            onSelect={() => handleRuntimeChange("antigravity_runtime")}
-            title="Antigravity"
-            icon={<Antigravity size={20} />}
-            tagline={t("runtime.picker.antigravityTagline" as TranslationKey)}
-            pitch={t("runtime.picker.antigravityPitch" as TranslationKey)}
-            statusKind={
-              antigravityStatus?.installed && antigravityStatus.availabilityKind !== "incompatible_version"
-                ? "ok"
-                : "warning"
-            }
-            statusText={
-              !antigravityStatus
-                ? t("runtime.picker.antigravityDetecting" as TranslationKey)
-                : antigravityStatus.availabilityKind === "incompatible_version"
-                  ? t("runtime.picker.antigravityIncompatible" as TranslationKey)
-                  : antigravityStatus.installed
-                    ? antigravityStatus.version
-                      ? t("runtime.picker.antigravityReady" as TranslationKey, {
-                          version: antigravityStatus.version.replace(/^v/, ""),
-                        })
-                      : t("runtime.picker.antigravityInstalled" as TranslationKey)
-                    : t("runtime.picker.antigravityNotInstalled" as TranslationKey)
-            }
-            trigger={capabilityCells?.antigravity_runtime && (
-              <RuntimeCapabilityList
-                runtimeId="antigravity_runtime"
-                cells={capabilityCells.antigravity_runtime}
-                isZh={isZh}
-                stopPropagationOnTrigger
-                providerNote={getRuntimeNoProjectionReason("antigravity_runtime")?.[isZh ? "zh" : "en"]}
-              />
-            )}
-          />
+          {antigravityRolloutEnabled && (
+            <EnginePickerCard
+              engine="antigravity_runtime"
+              selected={effectiveRuntime === "antigravity_runtime"}
+              onSelect={() => handleRuntimeChange("antigravity_runtime")}
+              title="Antigravity"
+              icon={<Antigravity size={20} />}
+              tagline={t("runtime.picker.antigravityTagline" as TranslationKey)}
+              pitch={t("runtime.picker.antigravityPitch" as TranslationKey)}
+              statusKind={
+                antigravityStatus?.installed && antigravityStatus.availabilityKind !== "incompatible_version"
+                  ? "ok"
+                  : "warning"
+              }
+              statusText={
+                !antigravityStatus
+                  ? t("runtime.picker.antigravityDetecting" as TranslationKey)
+                  : antigravityStatus.availabilityKind === "incompatible_version"
+                    ? t("runtime.picker.antigravityIncompatible" as TranslationKey)
+                    : antigravityStatus.installed
+                      ? antigravityStatus.version
+                        ? t("runtime.picker.antigravityReady" as TranslationKey, {
+                            version: antigravityStatus.version.replace(/^v/, ""),
+                          })
+                        : t("runtime.picker.antigravityInstalled" as TranslationKey)
+                      : t("runtime.picker.antigravityNotInstalled" as TranslationKey)
+              }
+              trigger={capabilityCells?.antigravity_runtime && (
+                <RuntimeCapabilityList
+                  runtimeId="antigravity_runtime"
+                  cells={capabilityCells.antigravity_runtime}
+                  isZh={isZh}
+                  stopPropagationOnTrigger
+                  providerNote={getRuntimeNoProjectionReason("antigravity_runtime")?.[isZh ? "zh" : "en"]}
+                />
+              )}
+            />
+          )}
         </div>
         <AntigravityFirstUseDialog
           open={antigravityNoticeOpen}

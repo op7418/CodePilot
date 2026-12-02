@@ -91,8 +91,10 @@ export async function GET(request: NextRequest) {
     if (res.ok) {
       loginStatus = 'signed_in';
       usage = res.snapshot;
-    } else if (tier) {
-      loginStatus = 'signed_in';
+    } else {
+      // Do NOT fall back to an earlier in-memory observed tier when /usage fails:
+      // the user may have signed out since that session ran.
+      loginStatus = 'unknown';
     }
   } else if (tier) {
     loginStatus = 'signed_in';

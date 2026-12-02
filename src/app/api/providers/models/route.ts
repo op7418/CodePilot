@@ -14,7 +14,10 @@ import {
 } from '@/lib/runtime-compat';
 import { isChatRuntimeParam, resolveChatRuntimeParam, type ChatRuntime } from '@/lib/chat-runtime';
 import { buildCodexProviderModelGroup } from '@/lib/codex/models';
-import { buildAntigravityProviderModelGroup } from '@/lib/antigravity/models';
+import {
+  buildAntigravityProviderModelGroup,
+  DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS,
+} from '@/lib/antigravity/models';
 import { isServerRecoverySafeMode } from '@/lib/server-recovery-safe-mode';
 
 // Default Claude model options (for the built-in 'env' provider).
@@ -563,7 +566,7 @@ export async function GET(request: NextRequest) {
         const agyGroup = await buildAntigravityProviderModelGroup(
           isServerRecoverySafeMode()
             ? { cacheOnly: true }
-            : { timeoutMs: 2500 },
+            : { timeoutMs: DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS },
         );
         if (agyGroup) groups.push(agyGroup);
       } catch {

@@ -6,7 +6,7 @@
 
 - **Native 通用范围**：压缩 rowid 边界、摘要注入和 `finishReason=length` 的结束/截断通知作用于所有 Native Provider；65,536 输出上限及思考/采样规则才是 Gemini 3.8 专属。摘要必须合并进首条 user 消息（保留全部多模态 parts）；只有历史不以 user 开头时才可前置独立 user，不得为摘要制造连续 user turn。length 即便伴随工具调用也结束当前循环，已执行的工具及已有输出保持原记录，不自动开启下一 step。
 
-CodePilot 有三条 chat 运行路径：**Claude Code Runtime**（SDK 子进程）、**CodePilot Runtime**（@ai-sdk/* 直连）和 **Codex Runtime**（app-server thread）。Provider / Model / Composer 三层过滤契约必须严格对齐，否则 picker 看到的、resolver 选中的、wire 上发出去的会出现三方不一致。
+CodePilot 有四条 chat 运行路径：**Claude Code Runtime**（SDK 子进程）、**CodePilot Runtime**（@ai-sdk/* 直连）、**Codex Runtime**（app-server thread）和 **Antigravity Runtime**（用户本机未修改的官方 `agy acp` 子进程，仅自带账号与 Gemini 模型、不投影 CodePilot 能力）。Provider / Model / Composer 三层过滤契约必须严格对齐，否则 picker 看到的、resolver 选中的、wire 上发出去的会出现三方不一致。
 
 ## 0. 会话 Runtime owner（2026-09-01）
 
@@ -27,11 +27,11 @@ CodePilot 有三条 chat 运行路径：**Claude Code Runtime**（SDK 子进程�
 
 | 名称 | 取值 | 来源 |
 |---|---|---|
-| `agent_runtime` setting | `'auto' \| 'native' \| 'claude-code-sdk'` | DB `settings` 表，用户在 Settings → CLI 设置 |
-| Concrete runtime | `'native' \| 'claude-code-sdk'` | `resolveRuntime()` 输出（`runtime/registry.ts`） |
-| `RuntimeId` / `ChatRuntime` | `'claude_code' \| 'codepilot_runtime' \| 'codex_runtime'` | `runtime/runtime-id.ts` 注册表派生；`ChatRuntime` 是兼容别名 |
+| `agent_runtime` setting | `'auto' \| 'native' \| 'claude-code-sdk' \| 'codex_runtime' \| 'antigravity_runtime'` | DB `settings` 表，用户在 Settings → Runtime 设置 |
+| Concrete runtime | `'native' \| 'claude-code-sdk' \| 'codex_runtime' \| 'antigravity_runtime'` | `resolveRuntime()` 输出（`runtime/registry.ts`） |
+| `RuntimeId` / `ChatRuntime` | `'claude_code' \| 'codepilot_runtime' \| 'codex_runtime' \| 'antigravity_runtime'` | `runtime/runtime-id.ts` 注册表派生；`ChatRuntime` 是兼容别名 |
 | `ChatRuntimeParam` | `ChatRuntime \| 'auto'` | API query / hook 参数；`'auto'` = server 端用 `getActiveChatRuntime()` 自己解析 |
-| `ProviderRuntimeCompat` | `claude_code_ready` / `claude_code_verified` / `claude_code_experimental` / `codepilot_only` / `media_only` / `unknown` | `getProviderCompat()` (`runtime-compat.ts`) |
+| `ProviderRuntimeCompat` | `claude_code_ready` / `claude_code_verified` / `claude_code_experimental` / `openrouter_anthropic_skin` / `codepilot_only` / `native_only` / `codex_account` / `antigravity_account` / `media_only` / `unknown` | `getProviderCompat()` (`runtime-compat.ts`) |
 | `ModelRuntimeCompat` | `{ chat?, tool_capable?, thinking_capable?, claude_code_compatible?, codepilot_runtime_compatible?, media? }` | `getModelCompat()` (`runtime-compat.ts`) |
 
 ## 2. 三层过滤契约
@@ -181,6 +181,27 @@ Provider 或模型切换后，descriptor 必须从同一 runtime-filtered group 
 - Runtime 专用 transport 只在 preset identity + exact model + runtime 三者都命中时切换协议，unsupported 回原协议。Anthropic / Responses 模型 ID 不同只能由声明式 override 改写；effort compatibility alias 也必须由对应 first-party preset 显式声明，不得按 hostname / 品牌特判。
 - Anthropic-compatible 路径上未验证的第三方端点继续省略 effort，只有 verified model × tier 才生成 `output_config.effort`。Codex proxy 的第三方 Responses 只有 preset-verified 才可 `forceReasoning`，effort 档位按 transport allowlist，未知档位省略。
 
+### 2.9 Antigravity Runtime 合规边界
+
+Antigravity Runtime 只作为用户本机已安装官方 `agy` 的界面壳，以下 10 条边界为硬不变量，任何一条不得为功能而放宽：
+
+| # | 边界 | CodePilot 的做法 |
+|---|---|---|
+| 1 | 只运行未修改的官方二进制 | 从用户 PATH（`getExpandedPath()`）发现 `agy`。所有 spawn 参数必须来自 `ANTIGRAVITY_ALLOWED_ARGS`（`acp`、`acp --dangerously-skip-permissions`（仅「完全访问」会话）、`--version`、`models`、`-p "/usage" --output-format json`）。`dangerously-skip-permissions` 只允许出现在 `args.ts` |
+| 2 | 登录归 `agy` | 不读取 `~/.gemini/` 或系统凭据存储，不持有/转发 Google 凭据，不请求 Google HTTP 接口；未登录提示用户去终端运行 `agy`，CodePilot 内不放登录按钮 |
+| 3 | 如实表明身份 | `initialize.clientInfo` 填 `codepilot` / `CodePilot` / 真实应用版本（非 `0.0.0`），不冒充任何 IDE |
+| 4 | 不注入提示词 | `session/prompt` 只发用户原文与用户选的附件，不注入 `systemPrompt` / `systemPrompt.append` 或 CodePilot 能力说明 |
+| 5 | 不注入工具 | `session/new` / `session/resume` 的 `mcpServers` 固定为 `[]`；`clientCapabilities` 中 `fs` / `terminal` 均为 `false`；`projectionModes` 为 `[]`，扩展页与 Composer 按共享契约如实标不支持 |
+| 6 | 不做裸模型代理，只用自带 Gemini 模型 | 不建 `src/lib/antigravity/proxy`；`antigravity_account` 与 `antigravity_runtime` 双向隔离（U1），仅放行 `gemini-*` 模型（U2） |
+| 7 | 上下文归 `agy` | 续接只走 `session/resume`，不重放 CodePilot DB 历史、不支持 handoff 导入；丢失会话由用户确认后在同聊天开带分界标记的新会话 |
+| 8 | 只碰自己建的会话 | 只恢复 CodePilot 落库过的 `antigravity_session_id`，不调用 `session/list`；删除聊天不动 `agy` 本地会话 |
+| 9 | 单用户单账号 | 一个 CodePilot 实例对应本机当前登录账号，不做多账号切换或额度汇集 |
+| 10 | 放行只来自用户或 `agy` 自己 | 权限桥无任何自动「允许」分支，仅渲染 `agy` 下发选项；四档权限通过 `session/set_mode`（`default`/`auto`/`plan`）与双进程 `--dangerously-skip-permissions` 实现 |
+
+入口与可用性不变量：
+- **U6 / U7 / D6**：每个运行时在 `runtime-catalog.ts` 声明 `allowedCallScenes` 并在运行时入口统一 fail-closed 校验（受限运行时缺失 `callScene` 同样拒绝）。Antigravity 首版仅接受 `interactive_chat`（排除助理、IM `/bind` 与新建会话、定时任务）。全局默认设为 Antigravity 但 `agy` 不可用时明确报错，不静默回退其他运行时。
+- **D5 额度与 rollout 门控**：`agy -p "/usage" --output-format json` 仅在 rollout 开启且打开设置页或手动点刷新时执行一次，不轮询、不在 `provider-changed` 触发、不读凭据文件；仅展示 Gemini 组，`reset_time <= 1970` 省略重置时间，命令失败不渲染假 0。rollout 关闭时设置页不显示卡片、不请求 `/api/antigravity/status`（服务端返回 404）。
+
 ## 3. 加 / 改新功能时必须检查
 
 - 新增 provider preset：在 `provider-catalog.ts` 加 `meta.claudeCodeVerified: true` 当且仅当**实测**端到端跑通 tool calling / thinking / 模型别名。否则保持 `experimental`
@@ -249,6 +270,8 @@ Provider 或模型切换后，descriptor 必须从同一 runtime-filtered group 
 | `src/__tests__/unit/glm-5-3-codeplan-adaptation.test.ts` | GLM-5.3 + GLM-5.3-Flash 当前目录、两模型 Claude `[1m]` / Codex bare ID 分流、CN/Global endpoint、provider-scoped effort alias、显式/Auto→Max、production Responses body、Flash Anthropic/Responses 图片输入与 aggregator fail-closed |
 | `codex-bounded-ndjson-reader.test.ts` + `codex-app-server-client.test.ts` + `codex-models-decoupling.test.ts` | frame byte cap、deadline pending cleanup、model/list single-flight/cooldown/safe-mode cache-only |
 | `codex-binary-discovery.test.ts` | internal refresh-timeout signature、health window threshold 与 app-server spawn compatibility |
+| `antigravity-boundary.test.ts` | `src/lib/antigravity/` 静态合规边界（无 proxy/resolver/MCP/prompt/历史导入、无禁词、参数白名单、无自动允许、`mcpServers: []`）与 CodePilot vs Antigravity 同消息行为反例 |
+| `antigravity-acp-client.test.ts` + `antigravity-models-and-registration.test.ts` + `antigravity-stream-and-permission.test.ts` + `antigravity-session-resume.test.ts` + `antigravity-entry-policy.test.ts` + `antigravity-settings-and-quota.test.ts` | ACP 协议状态机、U1 双向隔离 / U2 Gemini-only 过滤、流式/权限/4 档切换、`session/resume` 续接、U6/U7/D6 入口拦截与 D5 按需 `/usage` 额度/rollout 门控 |
 
 加新 runtime gate 行为的功能时，至少加一组 unit test 覆盖三场景：(1) loaded + 兼容 → 通过；(2) loaded + 不兼容 → gate 拦；(3) idle → gate 拦。
 
@@ -276,7 +299,7 @@ Provider 或模型切换后，descriptor 必须从同一 runtime-filtered group 
 - **2026-08-15** 扩展 effort 版本门改为复用 app-server auto-review 已使用的严格 semver/prerelease 比较器；只接受 bare release、锚定的 `codex-cli <release>`，或锚定的 `Codex Desktop/<release>` app-server user agent，稳定版 `0.144.2` 可用但同 core 的 alpha 不可用，避免无关 user-agent 中的版本误命中。production smoke 进一步钉住 ChatGPT.app 当前 `Codex Desktop/0.147.0-alpha.6.5 (...)` 格式，防止严格化时误拒真实 bundle。
 - **2026-08-26** GLM-5.3-Flash 复用第一方 preset-scoped 双 transport：Claude 发 `glm-5.3-flash[1m]`，Codex Responses 发 `glm-5.3-flash`；两路径都只开放官方 Low/High/Max、默认 Max，Flash 额外开放 vision。ID override、effort alias 与 vision 都不能按名称泄漏到聚合 Provider；Codex 工具页示例目录尚未同步 Flash，真实套餐 turn 继续留在 Smoke Ledger，不用 synthetic body 冒充 entitlement。
 - **2026-08-26 review P3** GLM 文档只承诺 1M，官方配置使用 1,000,000；catalog 与 fallback 统一从 1,048,576 降为 1,000,000，并修正旧模型自动路由的 overview 引用。此变更宁可保守显示容量，也不允许无来源的 4.7% 余量。
-- **2026-12-02** 用户决定：新增的运行时只用它自带的模型和账号，不再给新运行时接第三方服务商；此前已经接好的组合（Claude Code 与 Codex 下的第三方服务商）保留，不再新增。助理继续固定 `codepilot_runtime`，不使用任何第三方运行时。首个适用对象是 Antigravity（计划见 `docs/exec-plans/active/antigravity-runtime.md`）。
+- **2026-12-02** 用户决定：新增的运行时只用它自带的模型和账号，不再给新运行时接第三方服务商；此前已经接好的组合（Claude Code 与 Codex 下的第三方服务商）保留，不再新增。助理继续固定 `codepilot_runtime`，不使用任何第三方运行时。首个适用对象是 Antigravity（计划见 `docs/exec-plans/active/antigravity-runtime.md`；回归：`antigravity-models-and-registration.test.ts`、`antigravity-boundary.test.ts`、`assistant-runtime-boundary.test.ts`）。
 
 
 ## 2026-09-05 Astra 上下文与模型发现

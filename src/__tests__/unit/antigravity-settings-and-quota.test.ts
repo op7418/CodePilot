@@ -248,12 +248,15 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
     assert.equal(afterBody.usage, null);
   });
 
-  it('reports loginStatus unknown with null usage when /usage is unavailable (no speculative auth regex)', async () => {
+  it('reports loginStatus unknown with null usage when /usage is unavailable (even if an earlier tier was observed)', async () => {
     const fakeBin = createFakeAgyBinary('1.5.21');
     process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
     delete process.env.ANTIGRAVITY_DISABLED;
     process.env.ANTIGRAVITY_BIN = fakeBin;
     await __resetAntigravityManagerForTest();
+
+    // Simulate a previously observed tier from an older session before the user logged out.
+    recordObservedAntigravityTier({ name: 'Google AI Pro', id: 'pro-tier' });
 
     __setAntigravityUsageFetcherForTest(async () => ({
       ok: false,
@@ -331,6 +334,17 @@ describe('Phase 5 — Contract-driven UI capabilities & compliance checks', () =
     assert.match(messageInputSrc, /disableSlashPopover:\s*!projectsCodePilotCapabilities/);
     assert.match(messageInputSrc, /if \(!hasFiles && projectsCodePilotCapabilities\)/);
     assert.match(slashHookSrc, /!\(disableSlashPopover && trigger\.mode !== ['"]file['"]\)/);
+  });
+
+  it('RuntimePanel gates Antigravity card & status fetch on rollout, and models discovery uses >=10s timeout', () => {
+    const runtimePanelSrc = stripComments(readSrc('components/settings/RuntimePanel.tsx'));
+    assert.match(runtimePanelSrc, /antigravityRolloutEnabled\s*\?\s*fetch\(["']\/api\/antigravity\/status["']/);
+    assert.match(runtimePanelSrc, /\{antigravityRolloutEnabled && \(\s*<EnginePickerCard\s+engine="antigravity_runtime"/);
+
+    const modelsRouteSrc = stripComments(readSrc('app/api/providers/models/route.ts'));
+    const routeValSrc = stripComments(readSrc('lib/runtime/route-validation.ts'));
+    assert.match(modelsRouteSrc, /DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS/);
+    assert.match(routeValSrc, /DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS/);
   });
 
   it('RuntimePanel, RuntimeSelector, and ModelSelectorDropdown all wire AntigravityFirstUseDialog', () => {
