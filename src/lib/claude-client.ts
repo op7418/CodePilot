@@ -645,6 +645,14 @@ export function streamClaude(options: ClaudeStreamOptions): ReadableStream<strin
   // path will surface a clean "Codex not available" error instead
   // of falling through to ClaudeCode SDK with an unknown model.
   const isCodexAccountProvider = effectiveProvider === 'codex_account';
+  const isAntigravityAccountProvider = effectiveProvider === 'antigravity_account';
+
+  // Antigravity Runtime (Policy U1): `antigravity_account` runs ONLY on
+  // `antigravity_runtime`, and `antigravity_runtime` runs ONLY
+  // `antigravity_account`. Never fall back to Claude Code SDK / Native / Codex.
+  const antigravityIntended =
+    options.sessionRuntimePin === 'antigravity_runtime'
+    || (!options.sessionRuntimePin && getSetting('agent_runtime') === 'antigravity_runtime');
 
   // Phase 5b smoke follow-up (2026-05-15) — resolve the effective
   // Codex Runtime intent BEFORE the provider-shape branches so a
@@ -656,7 +664,17 @@ export function streamClaude(options: ClaudeStreamOptions): ReadableStream<strin
     options.sessionRuntimePin === 'codex_runtime' ||
     (!options.sessionRuntimePin && getSetting('agent_runtime') === 'codex_runtime');
 
-  if (isCodexAccountProvider) {
+  if (isAntigravityAccountProvider || antigravityIntended) {
+    const agyRt = getRuntime('antigravity_runtime');
+    if (agyRt?.isAvailable()) {
+      runtime = agyRt;
+    } else if (isAntigravityAccountProvider || options.sessionRuntimePin === 'antigravity_runtime') {
+      throw new Error(
+        'Antigravity Runtime is selected for this session, but the `agy` CLI is not installed or unavailable — '
+        + 'install and sign in to `agy` in your terminal, or start a new chat on another runtime.',
+      );
+    }
+  } else if (isCodexAccountProvider) {
     const codexRt = getRuntime('codex_runtime');
     if (codexRt?.isAvailable()) {
       runtime = codexRt;
@@ -743,8 +761,17 @@ export function streamClaude(options: ClaudeStreamOptions): ReadableStream<strin
           ? 'native'
           : options.sessionRuntimePin === 'codex_runtime'
             ? 'codex_runtime'
-            : undefined;
+            : options.sessionRuntimePin === 'antigravity_runtime'
+              ? 'antigravity_runtime'
+              : undefined;
     runtime = resolveRuntime(pinAsAgentRuntime, effectiveProvider || undefined);
+  }
+
+  if (options.sessionRuntimePin === 'antigravity_runtime' && runtime.id !== 'antigravity_runtime') {
+    throw new Error(
+      `Session is pinned to antigravity_runtime but resolver returned "${runtime.id}". `
+      + 'Antigravity Runtime is not registered or not available — install `agy` and retry.',
+    );
   }
 
   // Phase 5 review round 5 (2026-05-13) — guardrail: when the session
@@ -810,7 +837,9 @@ export function streamClaude(options: ClaudeStreamOptions): ReadableStream<strin
         ? 'codepilot_runtime'
         : runtime.id === 'codex_runtime'
           ? 'codex_runtime'
-          : 'claude_code';
+          : runtime.id === 'antigravity_runtime'
+            ? 'antigravity_runtime'
+            : 'claude_code';
     console.warn(
       `[streamClaude] Session ${options.sessionId} requested auto_review but runtime `
         + `"${runtime.id}" cannot honour it — degraded to "${effectivePermissionMode}" (fail-closed)`,
@@ -827,6 +856,32 @@ export function streamClaude(options: ClaudeStreamOptions): ReadableStream<strin
       toolName: '*',
       reason: 'auto_review_unsupported_runtime',
     }));
+  }
+
+  if (runtime.id === 'antigravity_runtime') {
+    // Compliance boundary: NEVER pass systemPrompt, CodePilot MCP servers,
+    // or CodePilot DB conversationHistory to Antigravity Runtime.
+    return runtime.stream({
+      prompt: options.prompt,
+      callScene: options.callScene,
+      sessionId: options.sessionId,
+      model: options.model,
+      workingDirectory: options.workingDirectory,
+      abortController: options.abortController,
+      autoTrigger: options.autoTrigger,
+      providerId: options.providerId,
+      sessionProviderId: options.sessionProviderId,
+      effort: options.effort,
+      permissionMode: effectivePermissionMode,
+      bypassPermissions: options.bypassPermissions,
+      onRuntimeStatusChange: options.onRuntimeStatusChange,
+      runtimeOptions: {
+        files: options.files,
+        mode: options.mode,
+        permissionProfile: options.permissionProfile,
+        lockId: options.lockId,
+      },
+    });
   }
 
   return runtime.stream({

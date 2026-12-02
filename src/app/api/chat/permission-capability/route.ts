@@ -5,6 +5,8 @@ import { probeExternalMcp } from '@/lib/permission/external-mcp';
 import { isRuntimeId } from '@/lib/runtime/runtime-id';
 import { serverErrorResponse } from '@/lib/api-error';
 import { getCodexAutoReviewCapability } from '@/lib/codex/app-server-manager';
+import { findAntigravityBinary } from '@/lib/antigravity/binary-discovery';
+import { isServerRecoverySafeMode } from '@/lib/server-recovery-safe-mode';
 
 /**
  * Which permission profiles this build can actually honour, and why not when
@@ -65,6 +67,19 @@ export async function GET(request: Request) {
           minVersion: codexCapability.minVersion,
           installedVersion: codexCapability.installedVersion,
           ...(!codexCapability.supported ? { unavailableReason: 'codex_version' } : {}),
+        },
+      });
+    }
+
+    if (runtime === 'antigravity_runtime') {
+      const supported = !isServerRecoverySafeMode() && findAntigravityBinary() !== null;
+      return NextResponse.json({
+        profiles: PERMISSION_PROFILES,
+        autoReview: {
+          supported,
+          source: 'agy acp session/set_mode(auto)',
+          runtime,
+          ...(!supported ? { unavailableReason: 'runtime' } : {}),
         },
       });
     }

@@ -1,6 +1,10 @@
 import type { ChatRuntime } from './chat-runtime';
 import { resolveProviderForSession, type ResolvedProvider, type SessionRuntimeIntent } from './provider-resolver';
 import { getModelCompat, getProviderCompat } from './runtime-compat';
+import {
+  ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+  isAllowedAntigravityModelId,
+} from './antigravity/models';
 
 /**
  * A message echoes a committed route; it cannot select another provider/model.
@@ -14,6 +18,29 @@ export function resolveChatMessageRoute(
   runtime: ChatRuntime,
 ): ResolvedProvider | undefined {
   if (intent.requestProviderId && intent.requestProviderId !== intent.provider_id) return undefined;
+
+  // Policy U1 + U2: Antigravity Runtime runs ONLY `antigravity_account` with
+  // `gemini-*` models and never routes through CodePilot's provider resolver.
+  if (runtime === 'antigravity_runtime' || intent.provider_id === ANTIGRAVITY_ACCOUNT_PROVIDER_ID) {
+    if (runtime !== 'antigravity_runtime' || intent.provider_id !== ANTIGRAVITY_ACCOUNT_PROVIDER_ID) {
+      return undefined;
+    }
+    const committedModel = intent.model?.trim() || '';
+    if (!isAllowedAntigravityModelId(committedModel)) return undefined;
+    if (intent.requestModel && intent.requestModel !== committedModel) return undefined;
+    return {
+      source: 'env',
+      protocol: 'anthropic',
+      hasCredentials: true,
+      model: committedModel,
+      upstreamModel: committedModel,
+      availableModels: [],
+      apiKey: '',
+      baseUrl: '',
+      extraEnv: {},
+      providerName: 'Antigravity',
+    } as unknown as ResolvedProvider;
+  }
 
   // A message may omit the provider echo, but the committed provider remains
   // authoritative. Never resolve legacy identity against a default/env fallback.

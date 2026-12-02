@@ -157,7 +157,29 @@ const scenarios = {
   async handshake() { await handshake(); },
   async text() {
     const sessionId = await handshake();
-    summary.prompt = await request('session/prompt', { sessionId, prompt: text('Reply with exactly the word: apple. Nothing else.') });
+    summary.sessionId = sessionId;
+    summary.prompt = await request('session/prompt', {
+      sessionId,
+      prompt: text(process.env.PROBE_PROMPT || 'Reply with exactly the word: apple. Nothing else.'),
+    });
+  },
+  async mode_tool() {
+    const sessionId = await handshake();
+    summary.sessionId = sessionId;
+    if (process.env.PROBE_MODE) {
+      summary.setMode = await request('session/set_mode', { sessionId, modeId: process.env.PROBE_MODE }, 30000);
+    }
+    summary.prompt = await request(
+      'session/prompt',
+      {
+        sessionId,
+        prompt: text(
+          process.env.PROBE_PROMPT
+          || 'Create a file named hello.txt in the current directory containing exactly: hello from probe. Then run the shell command `cat hello.txt` and tell me its output.',
+        ),
+      },
+      240000,
+    );
   },
   async tool() {
     const sessionId = await handshake();
@@ -182,7 +204,17 @@ const scenarios = {
     const method = process.env.PROBE_LOAD_METHOD || 'session/load';
     summary.load = await request(method, { sessionId, cwd: workspace, mcpServers: [] }, 60000);
     summary.updatesAfterLoad = updates.length;
-    summary.prompt = await request('session/prompt', { sessionId, prompt: text('What code word did I ask you to remember? Answer with just that word.') });
+    summary.prompt = await request(
+      'session/prompt',
+      {
+        sessionId,
+        prompt: text(
+          process.env.PROBE_PROMPT
+          || 'What code word did I ask you to remember? Answer with just that word.',
+        ),
+      },
+      240000,
+    );
   },
   async raw() {
     const sessionId = await handshake();

@@ -176,6 +176,8 @@ interface MessageInputProps {
   onContext1mEffectiveChange?: (enabled: boolean) => void;
 }
 
+const ANTIGRAVITY_REJECTED_MIME_PREFIXES = ['audio/'] as const;
+
 function joinPath(base: string, rel: string): string {
   const b = base.replace(/[\\/]+$/, '');
   const r = rel.replace(/^[\\/]+/, '');
@@ -1239,6 +1241,11 @@ export function MessageInput({
           <PromptInput
             onSubmit={handleSubmit}
             accept=""
+            rejectMimePrefixes={
+              runtime === 'antigravity_runtime' || runtimeApplied === 'antigravity_runtime'
+                ? ANTIGRAVITY_REJECTED_MIME_PREFIXES
+                : undefined
+            }
             multiple
             onDirectoriesDropped={handleDirectoriesDropped}
             className="[&_[data-slot=input-group]]:shadow-[var(--shadow-diffuse)]"

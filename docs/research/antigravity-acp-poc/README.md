@@ -115,7 +115,13 @@
 - 写文件 + 跑命令全程没有出现 `session/request_permission`，工具调用直接从 `in_progress` 到 `completed`。
 - `session/new` 返回的 `currentModeId` 仍是 `default`，模式列表不变。也就是说这个参数不体现在模式里，客户端只能靠自己记住进程是怎么启动的。
 - 这是进程级参数，对该进程里的所有会话生效。
-- 在带参数的进程里建的会话，可以在不带参数的新进程里 `session/resume`，之后能正常对话。反方向没有测。
+- 在带参数的进程里建的会话，可以在不带参数的新进程里 `session/resume`，之后能正常对话。
+- 反方向（2026-12-02 实测，`resume-plain-to-skip-permissions.ndjson`）：普通进程里建的会话，在 `--dangerously-skip-permissions` 进程里 `session/resume` 同样成功，上下文完整保留（模型准确回忆了上一轮的 code word），写文件 + 跑命令全程 0 次 `session/request_permission`。
+
+## `auto` 与 `plan` 模式实测（2026-12-02）
+
+- **`auto` 模式**（`mode-auto-tools.ndjson`）：`session/set_mode { modeId: "auto" }` 生效并推送 `current_mode_update` + `config_option_update`。工作区内写文件（`write_file`）、读命令（`cat`）和删除新建文件（`rm`）均由 `agy` 自动放行，0 次 `session/request_permission`。
+- **`plan` 模式**（`mode-plan-write-attempt.ndjson`）：`session/set_mode { modeId: "plan" }` 生效。要求写工作区文件并跑命令时，模型未创建目标文件也未运行目标命令；先发只读探查 `ls -la`（仍触发 `session/request_permission`），仅在 `agy` 自己的 artifact 目录写 `implementation_plan.md` 后停下请用户审阅。
 ## 其他观察
 
 - `agy acp --help` 里除了常规参数，还列出了看起来面向内部的参数（`--cloud_code_endpoint`、`--override_user_agent_name`、`--worker`、`--use_stubby_auth`、`--app-data-dir`、`--gemini-dir`、`--include-default-customizations` 等）。实测全程没有使用。
@@ -127,9 +133,7 @@
 
 - 未登录时的错误形状（预期是 `-32000 Authentication required`）和 ACP `authenticate` 流程。
 - 选 Claude 模型后实际发 turn。
-- `plan` 模式是否真的不写文件、不跑命令。
-- `accept-edits` 和 `auto` 模式下权限请求实际减少了哪些。
-- 普通进程里建的会话能否在带 `--dangerously-skip-permissions` 的进程里恢复。
+- `accept-edits` 模式下权限请求实际减少了哪些（`auto`、`plan` 与双向跨进程 resume 已于 2026-12-02 补测）。
 - 没有发过 prompt 的空会话会不会留在 `agy conversations list` 里：**已实测（2026-12-02）会留下记录**（只调 `initialize` + `session/new` 即写入 `agy conversations list`，测试会话已用 `agy conversations clean` 删除）。因此禁止为了拉模型列表而建空会话；无会话时改用 `agy models`（管道输出为干净的 `<modelId>\t<Display Name>` TSV，加载提示走 stderr，不创建会话）。
 - 把 `/compact` 这类 slash 命令作为 prompt 文本发过去是否生效。
 - turn 进行中再发一条 prompt 的行为。
@@ -158,6 +162,9 @@
 | `two-sessions-one-process.ndjson` | 同一进程两个会话并行 |
 | `tool-skip-permissions-flag.ndjson` | 带 `--dangerously-skip-permissions` 启动，写文件 + 跑命令，没有权限请求 |
 | `resume-across-flagged-and-plain-process.ndjson` | 上一个会话在不带参数的新进程里 `session/resume` |
+| `resume-plain-to-skip-permissions.ndjson` | 普通进程里建会话记词，在 `--dangerously-skip-permissions` 进程里 `session/resume` 后回忆并写文件 + 跑命令（0 次权限请求） |
+| `mode-auto-tools.ndjson` | `session/set_mode("auto")` 下写文件 + `cat` + `rm`（0 次权限请求） |
+| `mode-plan-write-attempt.ndjson` | `session/set_mode("plan")` 下要求写文件 + 跑命令，仅探查并输出 `implementation_plan.md` |
 | `headless-stream-json.ndjson` | `agy -p … --output-format stream-json` |
 | `headless-usage.json` | `agy -p "/usage" --output-format json` |
 | `cli-models.tsv` | `agy models` 非 TTY 管道输出（TSV，与 `session/new` `availableModels` 一致） |

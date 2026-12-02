@@ -310,7 +310,9 @@ export function ChatPermissionSelector({
             </AlertDialogTitle>
             <AlertDialogDescription>
               {pendingElevation === 'full_access'
-                ? t('permission.fullAccessWarning')
+                ? runtime === 'antigravity_runtime'
+                  ? t('permission.fullAccessWarningAntigravity' as TranslationKey)
+                  : t('permission.fullAccessWarning')
                 : t('permission.autoReviewWarning' as TranslationKey)}
             </AlertDialogDescription>
           </AlertDialogHeader>

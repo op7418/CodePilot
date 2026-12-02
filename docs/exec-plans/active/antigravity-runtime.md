@@ -2,7 +2,7 @@
 
 > 创建时间：2026-12-02
 > 最后更新：2026-12-02
-> 状态：🔄 Phase 2（运行时注册、虚拟服务商、模型发现与过滤）完成（2026-12-02）；Phase 3 待确认后开始
+> 状态：🔄 Phase 3（事件映射、权限桥、4 档权限切换与附件映射）完成（2026-12-02）；Phase 4 待确认后开始
 > 协议事实与帧样本：[docs/research/antigravity-acp-poc/](../../research/antigravity-acp-poc/README.md)
 > 条款依据：[external-facts.md](../../external-facts.md)「Google Antigravity 条款」与「Antigravity CLI `agy` 1.5.21」
 
@@ -88,7 +88,7 @@
 | 0 | 条款核对、协议实测、帧样本 | ✅ 完成（2026-12-02） | 无；产出见 research 目录 |
 | 1 | ACP 客户端、进程管理、contract tests | ✅ 完成（2026-12-02） | 无；35 项 Phase 1 离线 contract/unit 测试全绿（不拉起真实 `agy`） |
 | 2 | 运行时注册、虚拟服务商、模型发现 | ✅ 完成（2026-12-02） | 目录注册、双向隔离与 Gemini-only 模型发现已就绪；对话未接通前 `exposedInPicker: false` 在选择器隐藏，避免暴露半成品（离线单测全绿；真实 UI/smoke 留待 Phase 5/6） |
-| 3 | 事件映射与权限确认 | 📋 待开始 | 能对话；工具调用和 diff 可见；允许 / 拒绝 / 取消都生效 |
+| 3 | 事件映射与权限确认 | ✅ 完成（2026-12-02） | 补采 3 份样本并完成流式映射、权限桥、4 档切换、附件与中断接线（离线 contract tests 全绿；选择器仍保持 `exposedInPicker: false` 待 Phase 4/5 完整收口后再放开，真实对话 smoke 留待 Phase 6） |
 | 4 | 会话续接 | 📋 待开始 | 重启 CodePilot 后接着聊，`agy` 记得之前的内容 |
 | 5 | 设置页、能力说明、文案、额度 | 📋 待开始 | Harness 账号区块；不支持的能力有说明 |
 | 6 | 边界测试、guardrail、真实 smoke | 📋 待开始 | 9 项 smoke 记录在案 |
@@ -129,27 +129,27 @@
 
 动手前读 `docs/guardrails/StreamSession.md`、`PermissionBoundary.md`，以及 `runtime-permission-modes.md`。
 
-- [ ] 映射到 `RuntimeRunEvent`：`agent_message_chunk` → 文本；`agent_thought_chunk` → 思考；`tool_call` / `tool_call_update` → 工具开始 / 结果（`diff` 内容走现有 diff 展示）；`usage_update` → 上下文占用（`used` / `size` 是 harness 给的真实值）；`session/prompt` 响应的 usage → token 用量；未识别的 `sessionUpdate` 走 `unknown_item`，不丢。
-- [ ] 不显示金额。`agy` 不给价格，CodePilot 不估算。
-- [ ] `session_info_update.title` 用作聊天标题（D1）。用户手动改过标题后不再覆盖。
-- [ ] 权限桥按 Codex approval bridge 的方式：落 `permission_requests`、发权限事件、等用户决定、回 `selected` + `optionId`。选项只渲染服务端给的那几个；界面上不出现「本会话都允许」，因为 `agy` 没有这个选项。
-- [ ] 拒绝后 turn 直接结束且没有模型文本。界面显示「已拒绝，本轮结束」，不显示成出错或空回复。
-- [ ] 取消发 `session/cancel`，挂起的权限请求在本地标记为已取消，不再回应。
-- [ ] 附件：图片用 `image` block，文件用 `resource_link`。音频在这个运行时下不可选。
-- [ ] 权限档位映射（U3、D2、D3）：
+- [x] 映射到 `RuntimeRunEvent`：`agent_message_chunk` → 文本；`agent_thought_chunk` → 思考；`tool_call` / `tool_call_update` → 工具开始 / 结果（`diff` 内容走现有 diff 展示）；`usage_update` → 上下文占用（`used` / `size` 是 harness 给的真实值）；`session/prompt` 响应的 usage → token 用量；未识别的 `sessionUpdate` 走 `unknown_item`，不丢。
+- [x] 不显示金额。`agy` 不给价格，CodePilot 不估算。
+- [x] `session_info_update.title` 用作聊天标题（D1）。用户手动改过标题后不再覆盖。
+- [x] 权限桥按 Codex approval bridge 的方式：落 `permission_requests`、发权限事件、等用户决定、回 `selected` + `optionId`。选项只渲染服务端给的那几个；界面上不出现「本会话都允许」，因为 `agy` 没有这个选项。
+- [x] 拒绝后 turn 直接结束且没有模型文本。界面显示「已拒绝，本轮结束」，不显示成出错或空回复。
+- [x] 取消发 `session/cancel`，挂起的权限请求在本地标记为已取消，不再回应。
+- [x] 附件：图片用 `image` block，文件用 `resource_link`。音频在这个运行时下不可选。
+- [x] 权限档位映射（U3、D2、D3）：
   - 请求批准 → `session/set_mode` 设 `default`
   - 替我审批 → `session/set_mode` 设 `auto`
   - 只读规划 → `session/set_mode` 设 `plan`
   - 完全访问 → 会话放到带 `--dangerously-skip-permissions` 的那个进程里
-- [ ] 中途切换档位：前三档之间直接 `session/set_mode`。切进或切出「完全访问」需要换进程：在目标进程里 `session/resume` 同一个 `sessionId`，旧进程里 `session/close`。turn 进行中不允许切。
+- [x] 中途切换档位：前三档之间直接 `session/set_mode`。切进或切出「完全访问」需要换进程：在目标进程里 `session/resume` 同一个 `sessionId`，旧进程里 `session/close`。turn 进行中不允许切。
 - [x] 已采样（2026-12-02）：`agy acp --dangerously-skip-permissions` 下写文件 + 跑命令没有出现任何 `session/request_permission`；带参数进程里建的会话能在不带参数的进程里 `session/resume`。带这个参数时 `session/new` 返回的模式仍是 `default`，所以「这个会话是完全访问」只能由 CodePilot 自己记，不能从 `agy` 的返回里读。
-- [ ] 先采样再写映射代码，样本补进 fixture：
-  - 反方向：普通进程里建的会话在带参数的进程里 `session/resume`，并确认上下文还在
-  - `auto` 模式下哪些操作仍然请求权限
-  - `plan` 模式下要求写文件时的行为
-- [ ] 「完全访问」沿用 CodePilot 现有的危险提示。文案如实说明：Antigravity 在这个档位下关闭终端沙箱、可访问整个文件系统；官方文档写明少数操作（如浏览器上传文件）仍会询问，这些请求照常交给用户。
-- [ ] 任何一档实测行为与官方说明不符，就把该档置灰并写明原因，不用 CodePilot 代答来凑。
-- [ ] `available_commands_update` 首版只记录不展示。slash 命令以文本发送是否生效先实测，再决定是否做入口。
+- [x] 已采样并补进 fixture（2026-12-02，临时会话已用 `agy conversations clean` 清理）：
+  - 反方向（`resume-plain-to-skip-permissions.ndjson`）：普通进程建的会话在 `--dangerously-skip-permissions` 进程里 `session/resume` 成功，上下文完整保留（准确回忆 code word），写文件 + 跑命令 0 次权限请求
+  - `auto` 模式（`mode-auto-tools.ndjson`）：工作区内写文件、`cat`、`rm` 均由 `agy` 自动放行（0 次权限请求）
+  - `plan` 模式（`mode-plan-write-attempt.ndjson`）：要求写工作区文件与跑命令时未改动目标文件、未执行目标命令，仅只读探查并在自身 artifact 目录写 `implementation_plan.md` 请用户审阅
+- [x] 「完全访问」沿用 CodePilot 现有的危险提示。文案如实说明：Antigravity 在这个档位下关闭终端沙箱、可访问整个文件系统；官方文档写明少数操作（如浏览器上传文件）仍会询问，这些请求照常交给用户。
+- [x] 任何一档实测行为与官方说明不符，就把该档置灰并写明原因，不用 CodePilot 代答来凑（四档实测行为均符合官方说明）。
+- [x] `available_commands_update` 首版只记录不展示。slash 命令以文本发送是否生效先实测，再决定是否做入口（首版不建入口）。
 
 ### Phase 4 — 会话续接
 
@@ -212,7 +212,7 @@
 
 - **协议漂移**：样本只代表 `agy` 1.5.21。`agy` 自己会升级，CodePilot 管不了版本。对策是握手时校验版本、未识别事件不丢、每次适配新版本先重新采样再改代码。
 - **条款解释**：`systemPrompt.append` 是否算受支持的扩展方式没有核实，计划不用。无人值守使用在条款原文里是允许的（headless），但 Google 员工的论坛说法偏向交互式场景，所以定时任务放在最后一个阶段，并且每次只发一个 turn、不代答允许。
-- **「完全访问」只验证了一半**：带参数的进程不再请求权限、会话能从带参数的进程恢复到普通进程，这两点已实测。反方向恢复、恢复后上下文是否完整还没测。切档位要换进程，如果反方向不通，「完全访问」就只能在新建聊天时选，不能中途切入。
+- **「完全访问」跨进程恢复（已双向验证）**：带参数进程 ↔ 普通进程两个方向的 `session/resume` 均已于 2026-12-02 实测通过（`resume-across-flagged-and-plain-process.ndjson`、`resume-plain-to-skip-permissions.ndjson`），上下文完整保留，允许在非 turn 期间中途切入/切出「完全访问」。
 - **未登录路径没测过**：错误形状是文档和论坛里的说法（`-32000 Authentication required` 已在客户端与单测中按该形状分类），真实未登录帧采样及未登录时 `agy models` 的 stdout/stderr/退出码形状仍需在独立未登录环境完成（当前开发机已登录个人账号，按合规边界不修改其登录态）。
 - **全局默认设为 Antigravity 时的退化与自动任务路由**：当前设置页尚未开放把 Antigravity 设为全局默认运行时；如果通过底层配置设为全局默认，当前 `resolveRuntime` 在 `agy` 不可用时会与 Codex 一致继续回退，而 IM 桥接与定时任务在 `automatic-session-route.ts` 中会直接报错拒绝。Phase 5 开放设置页全局默认选项前需拍板这两处行为。
 - **取消时对挂起权限请求的回应语义**：`agy` 1.5.21 实测（`cancel-during-permission.ndjson`）收到 `session/cancel` 后直接结束 turn 并返回 `stopReason: "cancelled"`，不要求客户端再回应挂起的 `session/request_permission`，当前 Phase 1 按此实现并抑制回应。但 ACP 规范要求取消时对挂起的权限请求回 `{ outcome: { outcome: "cancelled" } }`，未来 `agy` 升级若改为等待该回应可能导致 turn 挂起。Phase 3 接权限桥时重新评估是否需要补充 `cancelled` outcome 并重新采样验证。

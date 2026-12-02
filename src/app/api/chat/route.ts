@@ -604,35 +604,48 @@ export async function POST(request: NextRequest) {
       _rowid: m._rowid,
     }));
 
-    // Unified context assembly — extracts workspace, CLI tools, widget prompt
-    const assembled = await assembleContext({
-      session,
-      entryPoint: 'desktop',
-      userPrompt: content,
-      systemPromptAppend: executionSystemPromptAppend,
-      conversationHistory: historyMsgs,
-      autoTrigger: !!autoTrigger,
-      nativeProjectRulesOwner:
-        effectiveSessionRuntime === 'claude_code' && !resolved.provider
-          ? 'claude_code'
-          : effectiveSessionRuntime === 'codex_runtime'
-            ? 'codex_runtime'
-            : undefined,
-    });
+    // Unified context assembly — extracts workspace, CLI tools, widget prompt.
+    // Antigravity Runtime is strictly non-projecting by terms: NEVER assemble
+    // CodePilot system prompts, capability hints, or MCP servers for it.
+    const isAntigravityRuntime = effectiveSessionRuntime === 'antigravity_runtime';
+    const assembled = isAntigravityRuntime
+      ? {
+          systemPrompt: undefined,
+          generativeUIEnabled: false,
+          assistantProjectInstructions: undefined,
+          isAssistantProject: false,
+        }
+      : await assembleContext({
+          session,
+          entryPoint: 'desktop',
+          userPrompt: content,
+          systemPromptAppend: executionSystemPromptAppend,
+          conversationHistory: historyMsgs,
+          autoTrigger: !!autoTrigger,
+          nativeProjectRulesOwner:
+            effectiveSessionRuntime === 'claude_code' && !resolved.provider
+              ? 'claude_code'
+              : effectiveSessionRuntime === 'codex_runtime'
+                ? 'codex_runtime'
+                : undefined,
+        });
     const finalSystemPrompt = assembled.systemPrompt;
     const generativeUIEnabled = assembled.generativeUIEnabled;
     const assistantProjectInstructions = assembled.assistantProjectInstructions;
     const isAssistantProject = assembled.isAssistantProject;
 
     // Load MCP servers for the predicted runtime:
+    // - Antigravity Runtime: NEVER loads CodePilot MCP servers (compliance boundary)
     // - SDK Runtime: only needs servers with ${...} env placeholders (SDK loads the rest via settingSources)
     // - Native Runtime: needs ALL servers (it manages MCP connections independently)
     // Note: was a lazy `require()` previously; converted to static import after
     // Turbopack's CJS↔ESM interop started returning `{ default: ... }` shape
     // and broke "predictNativeRuntime is not a function" at runtime.
-    const mcpServers = predictNativeRuntime(effectiveProviderId)
-      ? loadAllMcpServers()
-      : loadCodePilotMcpServers();
+    const mcpServers = isAntigravityRuntime
+      ? undefined
+      : predictNativeRuntime(effectiveProviderId)
+        ? loadAllMcpServers()
+        : loadCodePilotMcpServers();
 
     // ── Context compression check ───────────────────────────────────
     // Estimate next-turn context size and compress if over threshold.
@@ -821,6 +834,8 @@ export async function POST(request: NextRequest) {
       workingDirectory: session.sdk_cwd || session.working_directory || undefined,
       abortController,
       permissionMode,
+      mode: effectiveMode,
+      permissionProfile: normalizePermissionProfile(session.permission_profile),
       files: fileAttachments,
       toolTimeoutSeconds: toolTimeout || 300,
       provider: resolvedProvider,
@@ -966,7 +981,9 @@ export async function POST(request: NextRequest) {
       // The provider/runtime handed over here are THIS session's resolved
       // values — the same ones that answered the message — so generation can
       // never reach a provider the user didn't pick for this chat.
-      titleGeneration: titleGenerationInput
+      // Antigravity emits `session_info_update.title` natively (D1), so do not
+      // trigger an auxiliary provider title-generation call for it.
+      titleGeneration: titleGenerationInput && !isAntigravityRuntime
         ? {
             userText: titleGenerationInput,
             runtime: effectiveSessionRuntime,

@@ -1235,6 +1235,7 @@ const zh: Record<TranslationKey, string> = {
   'permission.autoReview': '替我审批',
   'permission.fullAccess': '完全访问',
   'permission.fullAccessWarning': '完全访问模式将自动批准此对话的所有权限请求，包括文件写入、命令执行等潜在危险操作。确定要开启吗？',
+  'permission.fullAccessWarningAntigravity': '完全访问（Turbo）模式下，Antigravity 会关闭终端沙箱、不受限执行命令，并可访问整个文件系统。按官方文档，少数高敏操作（如浏览器上传文件）仍会询问，这些请求会照常交给你确认。请仅在完全信任当前任务时开启。',
   // 写「会被拦截」而不是「由你决定」：auto_review 下这些工具由 deny rule 直接拒绝，
   // SDK 没有把 classifier 可判定的工具转回人工的能力。承诺一个不会出现的弹窗，
   // 比这个限制本身更糟。

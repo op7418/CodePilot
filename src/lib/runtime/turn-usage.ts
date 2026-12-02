@@ -104,9 +104,10 @@ export function normalizeTurnUsage(
       : {}),
   };
 
-  if (route.runtimeId === 'claude_code') {
-    // Anthropic reports uncached input, cache read and cache creation as
-    // separate counters. A bucket is copied only when the SDK supplied it.
+  if (route.runtimeId === 'claude_code' || route.runtimeId === 'antigravity_runtime') {
+    // Anthropic SDK and Antigravity ACP (`agy` 1.5.21) both report uncached
+    // input, cache read and cache creation as separate additive counters
+    // (`inputTokens + cachedReadTokens + outputTokens === totalTokens`).
     if (input !== undefined) normalized.uncachedInputTokens = input;
     if (cacheRead !== undefined) normalized.cacheReadInputTokens = cacheRead;
     if (cacheWrite !== undefined) normalized.cacheWriteInputTokens = cacheWrite;

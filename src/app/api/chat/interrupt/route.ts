@@ -24,9 +24,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'sessionId is required' }, { status: 400 });
     }
 
-    // Native + Codex runtimes share the registry import. Each is independently
-    // try/caught so a missing/erroring runtime can't block the next one.
-    const attempted: Record<string, boolean> = { native: false, codex_runtime: false, sdk: false };
+    // Native + Codex + Antigravity runtimes share the registry import. Each is
+    // independently try/caught so a missing/erroring runtime can't block the next one.
+    const attempted: Record<string, boolean> = {
+      native: false,
+      codex_runtime: false,
+      antigravity_runtime: false,
+      sdk: false,
+    };
 
     try {
       const { getRuntime } = await import('@/lib/runtime');
@@ -50,6 +55,15 @@ export async function POST(request: NextRequest) {
           attempted.codex_runtime = true;
         }
       } catch { /* codex not available */ }
+
+      // Try Antigravity runtime (`session/cancel` + local permission abort).
+      try {
+        const agyRt = getRuntime('antigravity_runtime');
+        if (agyRt) {
+          agyRt.interrupt(sessionId);
+          attempted.antigravity_runtime = true;
+        }
+      } catch { /* antigravity not available */ }
     } catch { /* runtime registry not available */ }
 
     // Try SDK runtime (conversation.interrupt)

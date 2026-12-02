@@ -369,6 +369,8 @@ export type PromptInputProps = Omit<
 > & {
   // e.g., "image/*" or leave undefined for any
   accept?: string;
+  /** Optional MIME prefixes to block (e.g. `['audio/']` on runtimes without audio input). */
+  rejectMimePrefixes?: readonly string[];
   multiple?: boolean;
   // When true, accepts drops anywhere on document. Default false (opt-in).
   globalDrop?: boolean;
@@ -429,6 +431,7 @@ export function classifyDroppedItems(e: DragEvent): { files: File[]; dirs: File[
 export const PromptInput = ({
   className,
   accept,
+  rejectMimePrefixes,
   multiple,
   globalDrop,
   syncHiddenInput,
@@ -476,6 +479,22 @@ export const PromptInput = ({
 
   const matchesAccept = useCallback(
     (f: File) => {
+      if (rejectMimePrefixes && rejectMimePrefixes.length > 0) {
+        const mime = (f.type || "").toLowerCase();
+        const lowerName = f.name.toLowerCase();
+        for (const prefix of rejectMimePrefixes) {
+          const normalizedPrefix = prefix.toLowerCase();
+          if (mime.startsWith(normalizedPrefix)) {
+            return false;
+          }
+          if (
+            normalizedPrefix === "audio/"
+            && /\.(mp3|wav|m4a|ogg|flac|aac|opus|weba|wma|aiff?)$/i.test(lowerName)
+          ) {
+            return false;
+          }
+        }
+      }
       if (!accept || accept.trim() === "") {
         return true;
       }
@@ -498,7 +517,7 @@ export const PromptInput = ({
         return f.type === pattern;
       });
     },
-    [accept]
+    [accept, rejectMimePrefixes]
   );
 
   const addLocal = useCallback(

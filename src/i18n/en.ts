@@ -1257,6 +1257,7 @@ const en = {
   'permission.autoReview': 'Review for me',
   'permission.fullAccess': 'Full Access',
   'permission.fullAccessWarning': 'Full Access mode will automatically approve all permission requests without confirmation. This includes file writes, shell commands, and network requests. Only enable this if you fully trust the current task.',
+  'permission.fullAccessWarningAntigravity': 'In Full Access (Turbo) mode, Antigravity disables the terminal sandbox, runs commands without restriction, and can access your entire filesystem. Per Antigravity documentation, a few sensitive actions (such as browser file uploads) still prompt for confirmation and will be forwarded to you. Only enable this if you fully trust the current task.',
   // Says "blocked", not "still come to you": under auto_review these tools are
   // denied outright by a deny rule, because the SDK offers no way to hand a
   // classifier-eligible tool back to a human. Promising a prompt that never

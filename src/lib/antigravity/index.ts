@@ -74,6 +74,49 @@ export {
   type AntigravityModelFetchOptions,
 } from './models';
 
-export { antigravityRuntime } from './runtime';
+export {
+  ANTIGRAVITY_PERMISSION_DENIED_TURN_NOTICE,
+  antigravityRunEventToSseLine,
+  buildAntigravityResultSseLine,
+  createAntigravityMapperState,
+  mapAcpUsageToTokenUsage,
+  mapAntigravitySessionUpdate,
+  type AntigravityMappedEvent,
+  type AntigravityMapperState,
+  type AntigravityToolCallSnapshot,
+} from './event-mapper';
+
+export {
+  handleAntigravityPermissionRequest,
+  makeAntigravityPermissionRequestId,
+  permissionResultToAcpOutcome,
+  resolveAntigravityPermissionOptionId,
+  type AntigravityPermissionBridgeDeps,
+  type HandleAntigravityPermissionArgs,
+} from './permission-bridge';
+
+export {
+  resolveAntigravityPermissionTarget,
+  transitionAntigravitySessionPermission,
+  type AntigravityModeSwitchClient,
+  type AntigravityModeSwitchResult,
+  type AntigravityPermissionTarget,
+  type AntigravitySessionPlacement,
+} from './permission-mode';
+
+export {
+  AntigravityUnsupportedAttachmentError,
+  buildAntigravityPromptBlocks,
+  isAudioMimeType,
+  isImageMimeType,
+} from './attachments';
+
+export {
+  antigravityRuntime,
+  createAntigravityRuntime,
+  type ActiveAntigravityTurn,
+  type AntigravityLiveSessionState,
+  type AntigravityRuntimeDeps,
+} from './runtime';
 
 export * from './types';

@@ -529,25 +529,42 @@ export function PermissionPrompt({
 
           <ConfirmationRequest>
             <ConfirmationActions>
-              <ConfirmationAction
-                variant="outline"
-                onClick={() => onPermissionResponse('deny')}
-              >
-                Deny
-              </ConfirmationAction>
-              <ConfirmationAction
-                variant="outline"
-                onClick={() => onPermissionResponse('allow')}
-              >
-                Allow Once
-              </ConfirmationAction>
-              {pendingPermission.suggestions && pendingPermission.suggestions.length > 0 && (
-                <ConfirmationAction
-                  variant="default"
-                  onClick={() => onPermissionResponse('allow_session')}
-                >
-                  {t('streaming.allowForSession')}
-                </ConfirmationAction>
+              {pendingPermission.acpOptions && pendingPermission.acpOptions.length > 0 ? (
+                pendingPermission.acpOptions.map((opt) => {
+                  const isAllow = opt.kind === 'allow_once';
+                  return (
+                    <ConfirmationAction
+                      key={opt.optionId}
+                      variant="outline"
+                      onClick={() => onPermissionResponse(isAllow ? 'allow' : 'deny')}
+                    >
+                      {opt.name}
+                    </ConfirmationAction>
+                  );
+                })
+              ) : (
+                <>
+                  <ConfirmationAction
+                    variant="outline"
+                    onClick={() => onPermissionResponse('deny')}
+                  >
+                    Deny
+                  </ConfirmationAction>
+                  <ConfirmationAction
+                    variant="outline"
+                    onClick={() => onPermissionResponse('allow')}
+                  >
+                    Allow Once
+                  </ConfirmationAction>
+                  {pendingPermission.suggestions && pendingPermission.suggestions.length > 0 && (
+                    <ConfirmationAction
+                      variant="default"
+                      onClick={() => onPermissionResponse('allow_session')}
+                    >
+                      {t('streaming.allowForSession')}
+                    </ConfirmationAction>
+                  )}
+                </>
               )}
             </ConfirmationActions>
           </ConfirmationRequest>

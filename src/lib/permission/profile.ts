@@ -423,7 +423,11 @@ export function resolveProfileAutoReviewSupport(input: {
   readonly runtime: string | undefined;
   readonly claudeSdkSupported: boolean;
 }): boolean {
-  return input.runtime === 'codex_runtime' || input.claudeSdkSupported;
+  return (
+    input.runtime === 'codex_runtime'
+    || input.runtime === 'antigravity_runtime'
+    || input.claudeSdkSupported
+  );
 }
 
 /**

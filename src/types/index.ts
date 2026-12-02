@@ -1283,6 +1283,16 @@ export interface PermissionRequestEvent {
    * whose token is missing, tampered, or bound to a different request.
    */
   approvalToken?: string;
+  /**
+   * Server-advertised ACP permission options (Antigravity Runtime).
+   * When present, PermissionPrompt renders ONLY these server-provided choices
+   * instead of synthesizing a session-level "Allow for session" button.
+   */
+  acpOptions?: Array<{
+    optionId: string;
+    name: string;
+    kind: string;
+  }>;
 }
 
 export interface PermissionResponseRequest {
@@ -1930,6 +1940,10 @@ export interface ClaudeStreamOptions {
   mcpServers?: Record<string, MCPServerConfig>;
   abortController?: AbortController;
   permissionMode?: string;
+  /** Session canonical mode ('code' | 'plan') when forwarded to runtime adapters. */
+  mode?: string;
+  /** Session canonical permission profile ('default' | 'auto_review' | 'full_access'). */
+  permissionProfile?: string;
   /**
    * Phase 2 — Context Accounting Runtime Contract (2026-05-20). Names of
    * Agent Skills selected via MessageInput badges. Producer looks up via
