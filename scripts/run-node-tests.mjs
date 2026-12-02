@@ -11,7 +11,7 @@ const configurations = {
   unit: {
     directory: path.join(repositoryRoot, 'src', '__tests__', 'unit'),
     suffix: '.test.ts',
-    env: { CODEX_DISABLED: '1' },
+    env: { CODEX_DISABLED: '1', ANTIGRAVITY_DISABLED: '1' },
     setup: './src/__tests__/db-isolation.setup.ts',
   },
   'sdk-poc': {

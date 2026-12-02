@@ -1,7 +1,7 @@
 export const SERVER_LIFECYCLE_CHANNEL = 'codepilot:server-lifecycle';
 export const SERVER_LIFECYCLE_VERSION = 1;
 
-export type ServerDescendantRole = 'codex-app-server' | 'managed-mcp';
+export type ServerDescendantRole = 'codex-app-server' | 'antigravity-acp' | 'managed-mcp';
 
 export interface ServerDescendantLifecycleMessage {
   channel: typeof SERVER_LIFECYCLE_CHANNEL;
@@ -29,7 +29,11 @@ export function parseServerDescendantLifecycleMessage(
   if (value.version !== SERVER_LIFECYCLE_VERSION) return null;
   if (!Number.isSafeInteger(value.generation) || (value.generation as number) <= 0) return null;
   if (value.action !== 'register' && value.action !== 'unregister') return null;
-  if (value.role !== 'codex-app-server' && value.role !== 'managed-mcp') return null;
+  if (
+    value.role !== 'codex-app-server'
+    && value.role !== 'antigravity-acp'
+    && value.role !== 'managed-mcp'
+  ) return null;
   if (!Number.isSafeInteger(value.pid) || (value.pid as number) <= 0) return null;
   if (typeof value.startIdentity !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(value.startIdentity)) {
     return null;

@@ -23,6 +23,7 @@ try {
       CODEPILOT_NEXT_DIST_DIR: distDirName,
       CODEPILOT_DISABLE_DB_MIGRATION_IN_TESTS: '1',
       CODEX_DISABLED: '1',
+      ANTIGRAVITY_DISABLED: '1',
     },
     stdio: 'inherit',
     windowsHide: true,
