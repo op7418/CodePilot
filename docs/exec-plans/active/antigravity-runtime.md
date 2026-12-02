@@ -88,7 +88,7 @@
 | 0 | 条款核对、协议实测、帧样本 | ✅ 完成（2026-12-02） | 无；产出见 research 目录 |
 | 1 | ACP 客户端、进程管理、contract tests | ✅ 完成（2026-12-02） | 无；35 项 Phase 1 离线 contract/unit 测试全绿（不拉起真实 `agy`） |
 | 2 | 运行时注册、虚拟服务商、模型发现 | ✅ 完成（2026-12-02） | 目录注册、双向隔离与 Gemini-only 模型发现已就绪；对话未接通前 `exposedInPicker: false` 在选择器隐藏，避免暴露半成品（离线单测全绿；真实 UI/smoke 留待 Phase 5/6） |
-| 3 | 事件映射与权限确认 | ✅ 完成（2026-12-02） | 补采 3 份样本并完成流式映射、权限桥、4 档切换、附件与中断接线（离线 contract tests 全绿；选择器仍保持 `exposedInPicker: false` 待 Phase 4/5 完整收口后再放开，真实对话 smoke 留待 Phase 6） |
+| 3 | 事件映射与权限确认 | ✅ 完成（2026-12-02） | 补采 3 份样本并完成流式映射、权限桥、4 档切换、附件与中断接线（离线 contract tests 全绿；`exposedInPicker: false` + `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1` 同时门控前端选择器与服务端 HTTP 入口，待 Phase 4/5 收口后放开；真实对话 smoke 留待 Phase 6） |
 | 4 | 会话续接 | 📋 待开始 | 重启 CodePilot 后接着聊，`agy` 记得之前的内容 |
 | 5 | 设置页、能力说明、文案、额度 | 📋 待开始 | Harness 账号区块；不支持的能力有说明 |
 | 6 | 边界测试、guardrail、真实 smoke | 📋 待开始 | 9 项 smoke 记录在案 |
@@ -141,6 +141,7 @@
   - 替我审批 → `session/set_mode` 设 `auto`
   - 只读规划 → `session/set_mode` 设 `plan`
   - 完全访问 → 会话放到带 `--dangerously-skip-permissions` 的那个进程里
+  - 未映射模式：`agy` 另有 `accept-edits` 模式，因 CodePilot 统一四档权限无对应档位，首版明确不映射。
 - [x] 中途切换档位：前三档之间直接 `session/set_mode`。切进或切出「完全访问」需要换进程：在目标进程里 `session/resume` 同一个 `sessionId`，旧进程里 `session/close`。turn 进行中不允许切。
 - [x] 已采样（2026-12-02）：`agy acp --dangerously-skip-permissions` 下写文件 + 跑命令没有出现任何 `session/request_permission`；带参数进程里建的会话能在不带参数的进程里 `session/resume`。带这个参数时 `session/new` 返回的模式仍是 `default`，所以「这个会话是完全访问」只能由 CodePilot 自己记，不能从 `agy` 的返回里读。
 - [x] 已采样并补进 fixture（2026-12-02，临时会话已用 `agy conversations clean` 清理）：

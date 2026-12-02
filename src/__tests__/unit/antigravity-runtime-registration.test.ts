@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { GET as getProviderModelsRoute } from '@/app/api/providers/models/route';
+import { PUT as putAppSettingsRoute } from '@/app/api/settings/app/route';
 import {
   buildRuntimeSwitchMarker,
   parseRuntimeSwitchMarker,
@@ -313,7 +314,7 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     assert.equal(getAntigravitySessionConfigOptions('session-b', t0 + 5 * 60_000 + 1), null);
   });
 
-  it('rejects manual Claude model IDs, classifies unavailable agy distinctly, and enforces U1 in validateRuntimeRoute', async () => {
+  it('rejects manual Claude model IDs, enforces server rollout gate, matches base/variant Gemini models, and classifies unavailable agy in validateRuntimeRoute', async () => {
     assert.equal(isAllowedAntigravityModelId('gemini-4-neon-high'), true);
     assert.equal(isAllowedAntigravityModelId('claude-opus-5-5'), false);
     assert.equal(isAllowedAntigravityModelId('claude-sonnet-5-5-high'), false);
@@ -321,105 +322,146 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     const open = readHandshakeSessionOpen();
     recordAntigravitySessionConfigOptions('session-route', open.configOptions);
 
-    // When `agy` is unavailable or `agy models` fails/times out, report ROUTE_CREDENTIALS_UNAVAILABLE (not INVALID_ROUTE_MODEL).
-    const unavailableNull = await validateRuntimeRoute(
-      {
+    const prevFlag = process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+    try {
+      // With rollout flag OFF, server route validation and global app settings reject antigravity_runtime.
+      delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+      const gatedOut = await validateRuntimeRoute({
         runtimeId: 'antigravity_runtime',
         providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
-        modelId: 'gemini-4-neon',
-      },
-      undefined,
-      async () => null,
-    );
-    assert.deepEqual(unavailableNull, { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' });
+        modelId: 'gemini-4-neon-high',
+      });
+      assert.deepEqual(gatedOut, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
 
-    const unavailableErr = await validateRuntimeRoute(
-      {
-        runtimeId: 'antigravity_runtime',
-        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
-        modelId: 'gemini-4-neon',
-      },
-      undefined,
-      async () => {
-        throw new Error('agy models timed out after 2500ms');
-      },
-    );
-    assert.deepEqual(unavailableErr, { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' });
+      const settingsDenied = await putAppSettingsRoute(
+        new NextRequest('http://localhost/api/settings/app', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ settings: { agent_runtime: 'antigravity_runtime' } }),
+        }),
+      );
+      assert.equal(settingsDenied.status, 400);
 
-    // Valid Gemini model from `agy models` passes.
-    const tsv = fs.readFileSync(path.join(FIXTURE_DIR, 'cli-models.tsv'), 'utf8');
-    __setAntigravityModelsFetcherForTest(async () => parseAntigravityModelsOutput(tsv));
-    const ok = await validateRuntimeRoute({
-      runtimeId: 'antigravity_runtime',
-      providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
-      modelId: 'gemini-4-neon-high',
-    });
-    assert.equal(ok.ok, true);
+      // Enable rollout preview flag for the remaining route checks.
+      process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
 
-    // Unknown Gemini model against a real non-empty list fails with INVALID_ROUTE_MODEL.
-    const unknownGemini = await validateRuntimeRoute({
-      runtimeId: 'antigravity_runtime',
-      providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
-      modelId: 'gemini-99-nonexistent',
-    });
-    assert.deepEqual(unknownGemini, { ok: false, code: 'INVALID_ROUTE_MODEL' });
-
-    // Manual Claude model IDs fail closed even when passed directly to route validation.
-    for (const claudeId of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5-high']) {
-      const denied = await validateRuntimeRoute(
+      // When `agy` is unavailable or `agy models` fails/times out, report ROUTE_CREDENTIALS_UNAVAILABLE (not INVALID_ROUTE_MODEL).
+      const unavailableNull = await validateRuntimeRoute(
         {
           runtimeId: 'antigravity_runtime',
           providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
-          modelId: claudeId,
+          modelId: 'gemini-4-neon',
         },
         undefined,
-        // Even a compromised fetcher that includes Claude cannot bypass the U2 prefix gate.
-        async () => ({
-          provider_id: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
-          provider_name: 'Antigravity',
-          provider_type: 'antigravity',
-          preset_key: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
-          protocol: 'antigravity',
-          compat: 'antigravity_account',
-          models: [{ value: claudeId, label: claudeId }],
-        }),
+        async () => null,
       );
-      assert.deepEqual(denied, { ok: false, code: 'INVALID_ROUTE_MODEL' });
-    }
+      assert.deepEqual(unavailableNull, { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' });
 
-    // antigravity_account cannot enter other runtimes.
-    for (const otherRuntime of ['claude_code', 'codepilot_runtime', 'codex_runtime'] as const) {
-      const res = await validateRuntimeRoute({
-        runtimeId: otherRuntime,
+      const unavailableErr = await validateRuntimeRoute(
+        {
+          runtimeId: 'antigravity_runtime',
+          providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+          modelId: 'gemini-4-neon',
+        },
+        undefined,
+        async () => {
+          throw new Error('agy models timed out after 2500ms');
+        },
+      );
+      assert.deepEqual(unavailableErr, { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' });
+
+      // Both CLI variant ID (`gemini-4-neon-high`) and session base model ID (`gemini-4-neon`) pass.
+      const tsv = fs.readFileSync(path.join(FIXTURE_DIR, 'cli-models.tsv'), 'utf8');
+      __setAntigravityModelsFetcherForTest(async () => parseAntigravityModelsOutput(tsv));
+      const okVariant = await validateRuntimeRoute({
+        runtimeId: 'antigravity_runtime',
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        modelId: 'gemini-4-neon-high',
+      });
+      assert.equal(okVariant.ok, true);
+
+      const okBase = await validateRuntimeRoute({
+        runtimeId: 'antigravity_runtime',
         providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
         modelId: 'gemini-4-neon',
       });
-      assert.deepEqual(res, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
+      assert.equal(okBase.ok, true);
+
+      // Arbitrary prefix (`gemini-4`, where `neon` is not a thought suffix) and unknown Gemini IDs fail closed.
+      const badPrefix = await validateRuntimeRoute({
+        runtimeId: 'antigravity_runtime',
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        modelId: 'gemini-4',
+      });
+      assert.deepEqual(badPrefix, { ok: false, code: 'INVALID_ROUTE_MODEL' });
+
+      const unknownGemini = await validateRuntimeRoute({
+        runtimeId: 'antigravity_runtime',
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        modelId: 'gemini-99-nonexistent',
+      });
+      assert.deepEqual(unknownGemini, { ok: false, code: 'INVALID_ROUTE_MODEL' });
+
+      // Manual Claude model IDs fail closed even when passed directly to route validation.
+      for (const claudeId of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5-high']) {
+        const denied = await validateRuntimeRoute(
+          {
+            runtimeId: 'antigravity_runtime',
+            providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+            modelId: claudeId,
+          },
+          undefined,
+          // Even a compromised fetcher that includes Claude cannot bypass the U2 prefix gate.
+          async () => ({
+            provider_id: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+            provider_name: 'Antigravity',
+            provider_type: 'antigravity',
+            preset_key: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+            protocol: 'antigravity',
+            compat: 'antigravity_account',
+            models: [{ value: claudeId, label: claudeId }],
+          }),
+        );
+        assert.deepEqual(denied, { ok: false, code: 'INVALID_ROUTE_MODEL' });
+      }
+
+      // antigravity_account cannot enter other runtimes.
+      for (const otherRuntime of ['claude_code', 'codepilot_runtime', 'codex_runtime'] as const) {
+        const res = await validateRuntimeRoute({
+          runtimeId: otherRuntime,
+          providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+          modelId: 'gemini-4-neon',
+        });
+        assert.deepEqual(res, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
+      }
+
+      // Other DB providers cannot enter antigravity_runtime.
+      const dbProvider = createProvider({
+        name: 'DeepSeek',
+        provider_type: 'anthropic',
+        protocol: 'anthropic',
+        preset_key: 'deepseek',
+        base_url: 'https://api.deepseek.com/anthropic',
+        api_key: 'sk-test-never-sent',
+      });
+      const thirdPartyIntoAgy = await validateRuntimeRoute({
+        runtimeId: 'antigravity_runtime',
+        providerId: dbProvider.id,
+        modelId: 'deepseek-chat',
+      });
+      assert.deepEqual(thirdPartyIntoAgy, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
+
+      const group = await buildAntigravityProviderModelGroup({ sessionId: 'session-route', cacheOnly: true });
+      assert.ok(group);
+      assert.equal(group.provider_id, ANTIGRAVITY_ACCOUNT_PROVIDER_ID);
+      assert.equal(group.compat, 'antigravity_account');
+      assert.equal(group.models.some((m) => m.value.includes('claude')), false);
+      const neonOption = group.models.find((m) => m.value === 'gemini-4-neon');
+      assert.deepEqual(neonOption?.capabilities?.supportedEffortLevels, ['low', 'medium', 'high', 'xhigh']);
+    } finally {
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+      else process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = prevFlag;
     }
-
-    // Other DB providers cannot enter antigravity_runtime.
-    const dbProvider = createProvider({
-      name: 'DeepSeek',
-      provider_type: 'anthropic',
-      protocol: 'anthropic',
-      preset_key: 'deepseek',
-      base_url: 'https://api.deepseek.com/anthropic',
-      api_key: 'sk-test-never-sent',
-    });
-    const thirdPartyIntoAgy = await validateRuntimeRoute({
-      runtimeId: 'antigravity_runtime',
-      providerId: dbProvider.id,
-      modelId: 'deepseek-chat',
-    });
-    assert.deepEqual(thirdPartyIntoAgy, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
-
-    const group = await buildAntigravityProviderModelGroup({ sessionId: 'session-route', cacheOnly: true });
-    assert.ok(group);
-    assert.equal(group.provider_id, ANTIGRAVITY_ACCOUNT_PROVIDER_ID);
-    assert.equal(group.compat, 'antigravity_account');
-    assert.equal(group.models.some((m) => m.value.includes('claude')), false);
-    const neonOption = group.models.find((m) => m.value === 'gemini-4-neon');
-    assert.deepEqual(neonOption?.capabilities?.supportedEffortLevels, ['low', 'medium', 'high', 'xhigh']);
   });
 });
 

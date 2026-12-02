@@ -176,20 +176,28 @@ export function getRuntimeNoProjectionReason(
 }
 
 /**
+ * Whether a runtime is currently enabled for user-facing selection and HTTP
+ * execution. Runtimes with `exposedInPicker: false` stay gated on BOTH client
+ * pickers and server HTTP endpoints until their rollout completes; developers
+ * can opt in locally via `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1`.
+ */
+export function isRuntimeRolloutEnabled(id: RegisteredRuntimeId): boolean {
+  const entry = requireRuntimeRegistration(id);
+  if (entry.exposedInPicker) return true;
+  return (
+    entry.id === 'antigravity_runtime'
+    && process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED === '1'
+  );
+}
+
+/**
  * Runtime IDs shown in user-facing pickers (RuntimeSelector & composer model
- * picker). Runtimes with `exposedInPicker: false` stay hidden until their turn
- * execution is wired; developers can opt in locally via
- * `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1`.
+ * picker). Derived from `isRuntimeRolloutEnabled` so client and server share
+ * a single source of truth.
  */
 export function getPickerVisibleRuntimeIds(): readonly RegisteredRuntimeId[] {
-  const antigravityPreviewEnabled =
-    process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED === '1';
   return BUILTIN_RUNTIME_REGISTRATIONS
-    .filter(
-      (entry) =>
-        entry.exposedInPicker
-        || (entry.id === 'antigravity_runtime' && antigravityPreviewEnabled),
-    )
+    .filter((entry) => isRuntimeRolloutEnabled(entry.id))
     .map((entry) => entry.id);
 }
 

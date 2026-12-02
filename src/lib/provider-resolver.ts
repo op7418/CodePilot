@@ -94,6 +94,13 @@ export interface ResolvedProvider {
    */
   _codexAccount?: boolean;
   /**
+   * True when resolved as the Antigravity Account virtual provider.
+   * AntigravityRuntime takes over the upstream call via `agy acp`; resolvers
+   * and transport builders downstream MUST NOT build an HTTP provider
+   * transport for this marker.
+   */
+  _antigravityAccount?: boolean;
+  /**
    * Session-aware invalid destination signal. `resolveProviderForSession`
    * sets it when an explicitly referenced provider no longer exists OR when
    * the final resolved DB provider (including default/active fallback for a

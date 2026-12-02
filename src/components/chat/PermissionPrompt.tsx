@@ -27,6 +27,7 @@ import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import type { ToolUIPart } from 'ai';
 import type { PermissionRequestEvent } from '@/types';
+import { filterSupportedAcpPermissionOptions } from '@/lib/antigravity/permission-options';
 
 interface ToolUseInfo {
   id: string;
@@ -529,43 +530,46 @@ export function PermissionPrompt({
 
           <ConfirmationRequest>
             <ConfirmationActions>
-              {pendingPermission.acpOptions && pendingPermission.acpOptions.length > 0 ? (
-                pendingPermission.acpOptions.map((opt) => {
-                  const isAllow = opt.kind === 'allow_once';
-                  return (
+              {(() => {
+                const supportedAcpOptions = filterSupportedAcpPermissionOptions(
+                  pendingPermission.acpOptions,
+                );
+                if (supportedAcpOptions.length > 0) {
+                  return supportedAcpOptions.map((opt) => (
                     <ConfirmationAction
                       key={opt.optionId}
                       variant="outline"
-                      onClick={() => onPermissionResponse(isAllow ? 'allow' : 'deny')}
+                      onClick={() => onPermissionResponse(opt.decision)}
                     >
                       {opt.name}
                     </ConfirmationAction>
-                  );
-                })
-              ) : (
-                <>
-                  <ConfirmationAction
-                    variant="outline"
-                    onClick={() => onPermissionResponse('deny')}
-                  >
-                    Deny
-                  </ConfirmationAction>
-                  <ConfirmationAction
-                    variant="outline"
-                    onClick={() => onPermissionResponse('allow')}
-                  >
-                    Allow Once
-                  </ConfirmationAction>
-                  {pendingPermission.suggestions && pendingPermission.suggestions.length > 0 && (
+                  ));
+                }
+                return (
+                  <>
                     <ConfirmationAction
-                      variant="default"
-                      onClick={() => onPermissionResponse('allow_session')}
+                      variant="outline"
+                      onClick={() => onPermissionResponse('deny')}
                     >
-                      {t('streaming.allowForSession')}
+                      Deny
                     </ConfirmationAction>
-                  )}
-                </>
-              )}
+                    <ConfirmationAction
+                      variant="outline"
+                      onClick={() => onPermissionResponse('allow')}
+                    >
+                      Allow Once
+                    </ConfirmationAction>
+                    {pendingPermission.suggestions && pendingPermission.suggestions.length > 0 && (
+                      <ConfirmationAction
+                        variant="default"
+                        onClick={() => onPermissionResponse('allow_session')}
+                      >
+                        {t('streaming.allowForSession')}
+                      </ConfirmationAction>
+                    )}
+                  </>
+                );
+              })()}
             </ConfirmationActions>
           </ConfirmationRequest>
 

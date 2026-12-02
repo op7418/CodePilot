@@ -192,6 +192,22 @@ export async function POST(request: NextRequest) {
     // Lift to a local so the lazy-seed below can write the same value
     // we routed THIS turn through (no second call to the registry).
     const effectiveSessionRuntime = resolveRuntimeForSession(session);
+    if (
+      effectiveSessionRuntime === 'antigravity_runtime'
+      && !(await import('@/lib/runtime/runtime-catalog')).isRuntimeRolloutEnabled('antigravity_runtime')
+    ) {
+      releaseSessionLock(session_id, lockId);
+      activeSessionId = undefined;
+      activeLockId = undefined;
+      setSessionRuntimeStatus(session_id, 'idle');
+      return new Response(
+        JSON.stringify({
+          error: 'Antigravity Runtime is not enabled in this build.',
+          code: 'RUNTIME_NOT_ENABLED',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
     if (!session.provider_id || !session.model) {
       releaseSessionLock(session_id, lockId);
       activeSessionId = undefined;

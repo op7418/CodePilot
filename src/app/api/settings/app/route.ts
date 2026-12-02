@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSetting, setSetting } from '@/lib/db';
+import { isRuntimeRolloutEnabled } from '@/lib/runtime/runtime-catalog';
 
 /**
  * CodePilot app-level settings (stored in SQLite, separate from ~/.claude/settings.json).
@@ -59,6 +60,16 @@ export async function PUT(request: NextRequest) {
         // Don't overwrite token if user sent the masked version back
         if (key === 'anthropic_auth_token' && strValue.startsWith('***')) {
           continue;
+        }
+        if (
+          key === 'agent_runtime'
+          && strValue === 'antigravity_runtime'
+          && !isRuntimeRolloutEnabled('antigravity_runtime')
+        ) {
+          return NextResponse.json(
+            { error: 'Antigravity Runtime is not enabled in this build.' },
+            { status: 400 },
+          );
         }
         setSetting(key, strValue);
       } else {

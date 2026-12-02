@@ -649,10 +649,16 @@ export function streamClaude(options: ClaudeStreamOptions): ReadableStream<strin
 
   // Antigravity Runtime (Policy U1): `antigravity_account` runs ONLY on
   // `antigravity_runtime`, and `antigravity_runtime` runs ONLY
-  // `antigravity_account`. Never fall back to Claude Code SDK / Native / Codex.
+  // `antigravity_account`. Never fall back to Claude Code SDK / Native / Codex,
+  // and never hijack an explicit non-Antigravity provider merely because the
+  // global `agent_runtime` default is `antigravity_runtime`.
   const antigravityIntended =
     options.sessionRuntimePin === 'antigravity_runtime'
-    || (!options.sessionRuntimePin && getSetting('agent_runtime') === 'antigravity_runtime');
+    || (
+      !options.sessionRuntimePin
+      && (!effectiveProvider || isAntigravityAccountProvider)
+      && getSetting('agent_runtime') === 'antigravity_runtime'
+    );
 
   // Phase 5b smoke follow-up (2026-05-15) — resolve the effective
   // Codex Runtime intent BEFORE the provider-shape branches so a

@@ -10,7 +10,9 @@ import {
   ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
   buildAntigravityProviderModelGroup,
   isAllowedAntigravityModelId,
+  matchesAntigravityCatalogModel,
 } from '@/lib/antigravity/models';
+import { isRuntimeRolloutEnabled } from './runtime-catalog';
 import { isServerRecoverySafeMode } from '@/lib/server-recovery-safe-mode';
 import type { RuntimeRouteIdentity } from './continuation-policy';
 
@@ -32,15 +34,17 @@ export async function validateRuntimeRoute(
 ): Promise<RouteValidationResult> {
   if (!route.providerId || !route.modelId) return { ok: false, code: 'INVALID_ROUTE_MODEL' };
 
-  // Policy U1 + U2: Antigravity Runtime ONLY accepts `antigravity_account` and
-  // `antigravity_account` ONLY runs on Antigravity Runtime, restricted strictly
-  // to `gemini-*` models (Claude and other prefixes fail closed server-side).
+  // Policy U1 + U2 + Rollout Gate: Antigravity Runtime ONLY accepts
+  // `antigravity_account` and `antigravity_account` ONLY runs on Antigravity
+  // Runtime, restricted strictly to `gemini-*` models. While `exposedInPicker`
+  // is false, server route validation enforces the same rollout gate as the UI.
   if (
     route.providerId === ANTIGRAVITY_ACCOUNT_PROVIDER_ID
     || route.runtimeId === 'antigravity_runtime'
   ) {
     if (
-      route.providerId !== ANTIGRAVITY_ACCOUNT_PROVIDER_ID
+      !isRuntimeRolloutEnabled('antigravity_runtime')
+      || route.providerId !== ANTIGRAVITY_ACCOUNT_PROVIDER_ID
       || route.runtimeId !== 'antigravity_runtime'
     ) {
       return { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' };
@@ -61,7 +65,10 @@ export async function validateRuntimeRoute(
     if (!group || group.models.length === 0) {
       return { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' };
     }
-    return group.models.some(model => model.value === route.modelId)
+    return matchesAntigravityCatalogModel(
+      route.modelId,
+      group.models.map((model) => model.value),
+    )
       ? { ok: true, route }
       : { ok: false, code: 'INVALID_ROUTE_MODEL' };
   }

@@ -29,17 +29,20 @@ export function resolveChatMessageRoute(
     if (!isAllowedAntigravityModelId(committedModel)) return undefined;
     if (intent.requestModel && intent.requestModel !== committedModel) return undefined;
     return {
-      source: 'env',
-      protocol: 'anthropic',
-      hasCredentials: true,
+      provider: undefined,
+      protocol: 'google',
+      authStyle: 'api_key',
       model: committedModel,
       upstreamModel: committedModel,
+      modelDisplayName: committedModel,
+      headers: {},
+      envOverrides: {},
+      roleModels: { default: committedModel },
+      hasCredentials: true,
       availableModels: [],
-      apiKey: '',
-      baseUrl: '',
-      extraEnv: {},
-      providerName: 'Antigravity',
-    } as unknown as ResolvedProvider;
+      settingSources: [],
+      _antigravityAccount: true,
+    };
   }
 
   // A message may omit the provider echo, but the committed provider remains

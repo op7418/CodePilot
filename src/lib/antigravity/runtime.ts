@@ -43,6 +43,7 @@ import {
   clearAntigravitySessionConfigOptions,
   getAntigravityThoughtLevelsForModel,
   isAllowedAntigravityModelId,
+  parseAntigravityModelSelection,
   recordAntigravitySessionConfigOptions,
 } from './models';
 import {
@@ -73,6 +74,9 @@ export interface AntigravityLiveSessionState {
   cwd: string;
   profile: AntigravityProcessProfile;
   acpMode: AcpModeId;
+  client: AntigravityAcpClient;
+  currentModelId: string | null;
+  unsubscribeClose: () => void;
   configOptions: readonly AcpConfigOption[];
   availableCommands: readonly AcpAvailableCommand[];
   activeTurn: ActiveAntigravityTurn | null;
@@ -138,9 +142,11 @@ async function syncModelAndEffortIfNeeded(args: {
   acpSessionId: string;
   requestedModel?: string;
   requestedEffort?: string;
+  currentModelId: string | null;
   currentConfigOptions: readonly AcpConfigOption[];
-}): Promise<readonly AcpConfigOption[]> {
+}): Promise<{ configOptions: readonly AcpConfigOption[]; currentModelId: string | null }> {
   let configOptions = args.currentConfigOptions;
+  let currentModelId = args.currentModelId;
   const requestedModel = args.requestedModel?.trim();
 
   if (requestedModel) {
@@ -148,23 +154,50 @@ async function syncModelAndEffortIfNeeded(args: {
       throw new Error(`Antigravity 运行时仅支持 Gemini 模型，已拒绝 "${requestedModel}"。`);
     }
 
+    const parsed = parseAntigravityModelSelection(requestedModel, configOptions);
     const modelOption = configOptions.find((o) => o.id === 'model' || o.category === 'model');
-    const isBaseModelOption = Boolean(
-      modelOption?.options.some((opt) => opt.value === requestedModel),
+    const thoughtOption = configOptions.find(
+      (o) => o.id === 'thought_level' || o.category === 'thought_level',
     );
     const currentBaseModel = modelOption?.currentValue;
+    const currentThought = thoughtOption?.currentValue;
 
-    if (isBaseModelOption) {
-      if (currentBaseModel !== requestedModel) {
-        const res = await args.client.setConfigOption(args.acpSessionId, 'model', requestedModel);
-        if (Array.isArray(res.configOptions) && res.configOptions.length > 0) {
-          configOptions = res.configOptions;
-          recordAntigravitySessionConfigOptions(args.chatSessionId, configOptions);
+    if (parsed.isExactBaseModel) {
+      const baseOptionExists = Boolean(
+        modelOption?.options.some((opt) => opt.value === parsed.baseModelId),
+      );
+      if (baseOptionExists) {
+        if (currentBaseModel !== parsed.baseModelId) {
+          const res = await args.client.setConfigOption(
+            args.acpSessionId,
+            'model',
+            parsed.baseModelId,
+          );
+          if (Array.isArray(res.configOptions) && res.configOptions.length > 0) {
+            configOptions = res.configOptions;
+            recordAntigravitySessionConfigOptions(args.chatSessionId, configOptions);
+          }
+          currentModelId = parsed.baseModelId;
         }
+      } else if (currentModelId !== requestedModel) {
+        await args.client.setModel(args.acpSessionId, requestedModel);
+        currentModelId = requestedModel;
       }
-    } else if (!currentBaseModel || !requestedModel.startsWith(`${currentBaseModel}-`)) {
-      // Variant model ID (e.g. `gemini-4-carbon-low` from `agy models`) — use `session/set_model`.
-      await args.client.setModel(args.acpSessionId, requestedModel);
+    } else {
+      // Variant model ID (e.g. `gemini-4-neon-low` from `agy models`):
+      // Switch whenever EITHER the base model OR the thought_level differs
+      // (never skip just because the base model prefix matches).
+      const alreadyAtVariant =
+        (currentModelId !== null && currentModelId === requestedModel)
+        || (
+          currentBaseModel === parsed.baseModelId
+          && parsed.variantThoughtLevel !== undefined
+          && currentThought === parsed.variantThoughtLevel
+        );
+      if (!alreadyAtVariant) {
+        await args.client.setModel(args.acpSessionId, requestedModel);
+        currentModelId = requestedModel;
+      }
     }
   }
 
@@ -191,7 +224,7 @@ async function syncModelAndEffortIfNeeded(args: {
     }
   }
 
-  return configOptions;
+  return { configOptions, currentModelId };
 }
 
 function formatAntigravityError(err: unknown): string {
@@ -238,6 +271,27 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
   });
   const liveSessions = deps.liveSessions ?? getGlobalLiveSessions();
 
+  function dropLiveSession(chatSessionId: string): void {
+    const existing = liveSessions.get(chatSessionId);
+    if (existing) {
+      try { existing.unsubscribeClose(); } catch { /* ignore */ }
+      liveSessions.delete(chatSessionId);
+    }
+    clearAntigravitySessionConfigOptions(chatSessionId);
+  }
+
+  function bindClientCloseCleanup(
+    chatSessionId: string,
+    client: AntigravityAcpClient,
+  ): () => void {
+    return client.onClose(() => {
+      const current = liveSessions.get(chatSessionId);
+      if (current && current.client === client) {
+        dropLiveSession(chatSessionId);
+      }
+    });
+  }
+
   function cancelSessionTurn(chatSessionId: string): void {
     const live = liveSessions.get(chatSessionId);
     if (!live?.activeTurn) return;
@@ -245,10 +299,10 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
     if (!live.activeTurn.abortController.signal.aborted) {
       live.activeTurn.abortController.abort(new Error('Antigravity turn cancelled'));
     }
-    const { acpSessionId, profile } = live;
+    const { acpSessionId, client } = live;
+    if (client.isClosed) return;
     void (async () => {
       try {
-        const client = await getClient(profile);
         await client.cancelSession(acpSessionId);
       } catch (err) {
         console.debug('[antigravity.runtime] session/cancel failed (best-effort):', err);
@@ -335,8 +389,25 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
                 bypassPermissions: options.bypassPermissions,
               });
 
-              const cwd = options.workingDirectory?.trim() || process.cwd();
+              const cwd = options.workingDirectory?.trim();
+              if (!cwd) {
+                throw new Error('Antigravity 运行时缺少工作目录，请先选择项目目录后再发送。');
+              }
+
               let live = liveSessions.get(chatSessionId);
+              // Guard against a recycled or crashed process whose close event
+              // raced with the next turn: drop stale in-memory state instead of
+              // sending an unknown sessionId to a brand-new `agy acp` process.
+              if (live) {
+                const currentProfileClient = live.client.isClosed
+                  ? null
+                  : await getClient(live.profile);
+                if (live.client.isClosed || currentProfileClient !== live.client) {
+                  dropLiveSession(chatSessionId);
+                  live = undefined;
+                }
+              }
+
               let client: AntigravityAcpClient;
 
               if (!live) {
@@ -353,11 +424,15 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
                   cwd,
                   profile: targetPermission.profile,
                   acpMode: targetPermission.acpMode,
+                  client,
+                  currentModelId: opened.models?.currentModelId ?? null,
+                  unsubscribeClose: () => {},
                   configOptions: opened.configOptions ?? [],
                   availableCommands: [],
                   activeTurn: null,
                 };
                 liveSessions.set(chatSessionId, live);
+                live.unsubscribeClose = bindClientCloseCleanup(chatSessionId, client);
               } else {
                 const switched = await transitionAntigravitySessionPermission({
                   current: {
@@ -376,17 +451,28 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
                   live.configOptions = switched.resumedOpen.configOptions;
                   recordAntigravitySessionConfigOptions(chatSessionId, live.configOptions);
                 }
+                if (switched.resumedOpen?.models?.currentModelId) {
+                  live.currentModelId = switched.resumedOpen.models.currentModelId;
+                }
                 client = await getClient(live.profile);
+                if (live.client !== client) {
+                  try { live.unsubscribeClose(); } catch { /* ignore */ }
+                  live.client = client;
+                  live.unsubscribeClose = bindClientCloseCleanup(chatSessionId, client);
+                }
               }
 
-              live.configOptions = await syncModelAndEffortIfNeeded({
+              const synced = await syncModelAndEffortIfNeeded({
                 client,
                 chatSessionId,
                 acpSessionId: live.acpSessionId,
                 requestedModel: options.model,
                 requestedEffort: options.effort,
+                currentModelId: live.currentModelId,
                 currentConfigOptions: live.configOptions,
               });
+              live.configOptions = synced.configOptions;
+              live.currentModelId = synced.currentModelId;
 
               const acpSessionId = live.acpSessionId;
               const mapperState = createAntigravityMapperState();
@@ -510,10 +596,9 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
     },
 
     dispose(): void {
-      for (const [chatId] of liveSessions) {
-        clearAntigravitySessionConfigOptions(chatId);
+      for (const [chatId] of Array.from(liveSessions.entries())) {
+        dropLiveSession(chatId);
       }
-      liveSessions.clear();
       void disposeAll();
     },
   };

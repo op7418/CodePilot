@@ -30,6 +30,125 @@ import type { AcpConfigOption, AcpModelOption, AcpSessionOpenResult } from './ty
 export const ANTIGRAVITY_ACCOUNT_PROVIDER_ID = 'antigravity_account' as const;
 const ANTIGRAVITY_MODEL_PREFIX = 'gemini-';
 
+/**
+ * Known `thought_level` suffixes that `agy models` / `availableModels` append
+ * to base model IDs (e.g. `gemini-4-neon-low` -> `gemini-4-neon` + `low`).
+ * Never used to guess unavailable thought levels for a model; used strictly to
+ * split/match variant IDs against base model IDs from `configOptions`.
+ */
+export const ANTIGRAVITY_VARIANT_THOUGHT_SUFFIXES: ReadonlySet<string> = new Set([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+]);
+
+export interface ParsedAntigravityModelSelection {
+  readonly requestedModelId: string;
+  readonly baseModelId: string;
+  readonly variantThoughtLevel?: string;
+  readonly isExactBaseModel: boolean;
+}
+
+/**
+ * Resolve a requested Gemini model ID into `{ baseModelId, variantThoughtLevel }`
+ * against optional session `configOptions`.
+ *
+ * Examples:
+ * - `gemini-4-neon` → `{ baseModelId: 'gemini-4-neon', isExactBaseModel: true }`
+ * - `gemini-4-neon-low` → `{ baseModelId: 'gemini-4-neon', variantThoughtLevel: 'low', isExactBaseModel: false }`
+ * - `gemini-pro-orchestrator-neon` → `{ baseModelId: 'gemini-pro-orchestrator-neon', isExactBaseModel: true }`
+ */
+export function parseAntigravityModelSelection(
+  requestedModelId: string,
+  configOptions?: readonly AcpConfigOption[],
+): ParsedAntigravityModelSelection {
+  const trimmed = requestedModelId.trim();
+  const modelOpt = configOptions?.find((o) => o.id === 'model' || o.category === 'model');
+  const knownBaseIds = new Set(
+    (modelOpt?.options ?? [])
+      .map((o) => (typeof o.value === 'string' ? o.value.trim() : ''))
+      .filter((v) => isAllowedAntigravityModelId(v)),
+  );
+
+  if (knownBaseIds.has(trimmed)) {
+    return {
+      requestedModelId: trimmed,
+      baseModelId: trimmed,
+      isExactBaseModel: true,
+    };
+  }
+
+  for (const base of knownBaseIds) {
+    if (trimmed.startsWith(`${base}-`)) {
+      const suffix = trimmed.slice(base.length + 1);
+      if (suffix.length > 0) {
+        return {
+          requestedModelId: trimmed,
+          baseModelId: base,
+          variantThoughtLevel: suffix,
+          isExactBaseModel: false,
+        };
+      }
+    }
+  }
+
+  const lastDash = trimmed.lastIndexOf('-');
+  if (lastDash > ANTIGRAVITY_MODEL_PREFIX.length) {
+    const candidateBase = trimmed.slice(0, lastDash);
+    const candidateSuffix = trimmed.slice(lastDash + 1);
+    if (
+      ANTIGRAVITY_VARIANT_THOUGHT_SUFFIXES.has(candidateSuffix)
+      && isAllowedAntigravityModelId(candidateBase)
+    ) {
+      return {
+        requestedModelId: trimmed,
+        baseModelId: candidateBase,
+        variantThoughtLevel: candidateSuffix,
+        isExactBaseModel: false,
+      };
+    }
+  }
+
+  return {
+    requestedModelId: trimmed,
+    baseModelId: trimmed,
+    isExactBaseModel: true,
+  };
+}
+
+/**
+ * Validate whether `requestedModelId` (either a variant ID from `agy models`
+ * like `gemini-4-neon-low` OR a base model ID from `configOptions` like
+ * `gemini-4-neon`) belongs to the discovered Gemini catalog.
+ *
+ * Strictly enforces U2 (`gemini-*` only) and rejects arbitrary prefixes like
+ * `gemini-4` (whose suffix `neon` is not a thought level).
+ */
+export function matchesAntigravityCatalogModel(
+  requestedModelId: string,
+  catalogModelIds: readonly string[],
+): boolean {
+  if (!isAllowedAntigravityModelId(requestedModelId)) return false;
+  if (catalogModelIds.includes(requestedModelId)) return true;
+
+  // Base model ID matched against CLI variant entries (`<base>-<thought_level>`).
+  const hasMatchingVariant = catalogModelIds.some((entry) => {
+    if (!entry.startsWith(`${requestedModelId}-`)) return false;
+    const suffix = entry.slice(requestedModelId.length + 1);
+    return ANTIGRAVITY_VARIANT_THOUGHT_SUFFIXES.has(suffix);
+  });
+  if (hasMatchingVariant) return true;
+
+  // Variant model ID matched against a base model entry (e.g. session configOptions).
+  const parsed = parseAntigravityModelSelection(requestedModelId);
+  if (!parsed.isExactBaseModel && catalogModelIds.includes(parsed.baseModelId)) {
+    return true;
+  }
+
+  return false;
+}
+
 const CACHE_TTL_MS = 5 * 60_000;
 const SESSION_CONFIG_TTL_MS = 5 * 60_000;
 const MAX_SESSION_CONFIG_ENTRIES = 64;

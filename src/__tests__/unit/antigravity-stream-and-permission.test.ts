@@ -45,7 +45,9 @@ import {
 import {
   ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
   invalidateAntigravityModelsCache,
+  parseAntigravityModelSelection,
 } from '@/lib/antigravity/models';
+import { filterSupportedAcpPermissionOptions } from '@/lib/antigravity/permission-options';
 import {
   createAntigravityRuntime,
   type AntigravityLiveSessionState,
@@ -648,6 +650,218 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
     assert.equal(eventsA.filter((e) => e.type === 'text').map((e) => e.data).join(''), 'ALPHA');
     assert.equal(eventsB.filter((e) => e.type === 'text').map((e) => e.data).join(''), 'BETA');
   });
+
+  it('recovers cleanly after process idle-recycle or crash instead of sticking on a dead sessionId', async () => {
+    const chatSession = createSession(undefined, 'gemini-4-neon', '', '/tmp', 'code');
+    createdSessionIds.push(chatSession.id);
+
+    const makeClient = async (sid: string, replyText: string) => {
+      const transport = new ScriptedAcpTransport();
+      const client = new AntigravityAcpClient(transport, { version: '0.69.0', requestTimeoutMs: 5_000 });
+      transport.setOnSend((msg) => {
+        if (msg.method === 'initialize') {
+          queueMicrotask(() =>
+            transport.emitFromAgent({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                protocolVersion: 1,
+                agentCapabilities: {},
+                agentInfo: { name: 'Antigravity ACP Server', version: '1.5.21' },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === 'session/new') {
+          queueMicrotask(() =>
+            transport.emitFromAgent({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { sessionId: sid, models: { availableModels: [], currentModelId: 'gemini-4-neon-high' } },
+            }),
+          );
+          return;
+        }
+        if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+          queueMicrotask(() => transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: {} }));
+          return;
+        }
+        if (msg.method === 'session/prompt') {
+          const promptSid = (msg.params as { sessionId: string }).sessionId;
+          queueMicrotask(() => {
+            if (promptSid !== sid) {
+              transport.emitFromAgent({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: { code: -32602, message: `Unknown sessionId ${promptSid}` },
+              });
+              return;
+            }
+            transport.emitFromAgent({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: sid,
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: replyText } },
+              },
+            });
+            transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+          });
+        }
+      });
+      await client.initialize();
+      return { client, transport };
+    };
+
+    const first = await makeClient('acp-old-proc-1', 'FIRST_OK');
+    const second = await makeClient('acp-new-proc-2', 'SECOND_OK');
+    let activeClient = first.client;
+    const liveSessions = new Map<string, AntigravityLiveSessionState>();
+    const runtime = createAntigravityRuntime({
+      getClient: async () => activeClient,
+      isAvailable: () => true,
+      liveSessions,
+    });
+
+    const turn1 = await readAllSseEvents(
+      runtime.stream({
+        prompt: 'hello 1',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon-high',
+        workingDirectory: '/tmp',
+      }),
+    );
+    assert.equal(turn1.filter((e) => e.type === 'text').map((e) => e.data).join(''), 'FIRST_OK');
+    assert.equal(liveSessions.has(chatSession.id), true);
+
+    // Simulate idle recycle / process crash closing the first ACP client.
+    await first.transport.close();
+    assert.equal(liveSessions.has(chatSession.id), false, 'onClose must drop stale live session');
+    activeClient = second.client;
+
+    const turn2 = await readAllSseEvents(
+      runtime.stream({
+        prompt: 'hello 2',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon-high',
+        workingDirectory: '/tmp',
+      }),
+    );
+    assert.equal(turn2.filter((e) => e.type === 'error').length, 0);
+    assert.equal(turn2.filter((e) => e.type === 'text').map((e) => e.data).join(''), 'SECOND_OK');
+    assert.ok(second.transport.sent.some((f) => f.method === 'session/new'));
+    assert.equal(liveSessions.get(chatSession.id)?.acpSessionId, 'acp-new-proc-2');
+  });
+
+  it('applies variant model selection (e.g. gemini-4-neon-low when base is gemini-4-neon/high) and fails fast when cwd is missing', async () => {
+    const chatSession = createSession(undefined, 'gemini-4-neon-low', '', '/tmp', 'code');
+    createdSessionIds.push(chatSession.id);
+
+    const handshake = loadFixture('handshake.ndjson');
+    const openResult = handshake.find((r) => r.dir === 'agent->client' && r.frame.id === 2)?.frame
+      .result as AcpSessionOpenResult;
+
+    // Pure parser checks: splits thought_level variants without mis-splitting orchestrator-neon.
+    assert.deepEqual(parseAntigravityModelSelection('gemini-4-neon-low', openResult.configOptions), {
+      requestedModelId: 'gemini-4-neon-low',
+      baseModelId: 'gemini-4-neon',
+      variantThoughtLevel: 'low',
+      isExactBaseModel: false,
+    });
+    assert.deepEqual(
+      parseAntigravityModelSelection('gemini-pro-orchestrator-neon', openResult.configOptions),
+      {
+        requestedModelId: 'gemini-pro-orchestrator-neon',
+        baseModelId: 'gemini-pro-orchestrator-neon',
+        isExactBaseModel: true,
+      },
+    );
+
+    const transport = new ScriptedAcpTransport();
+    const client = new AntigravityAcpClient(transport, { version: '0.69.0', requestTimeoutMs: 5_000 });
+    transport.setOnSend((msg) => {
+      if (msg.method === 'initialize') {
+        queueMicrotask(() =>
+          transport.emitFromAgent({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: {},
+              agentInfo: { name: 'Antigravity ACP Server', version: '1.5.21' },
+            },
+          }),
+        );
+        return;
+      }
+      if (msg.method === 'session/new') {
+        queueMicrotask(() => transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: openResult }));
+        return;
+      }
+      if (msg.method === 'session/set_model') {
+        queueMicrotask(() => transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: {} }));
+        return;
+      }
+      if (msg.method === 'session/prompt') {
+        queueMicrotask(() =>
+          transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }),
+        );
+      }
+    });
+    await client.initialize();
+
+    const runtime = createAntigravityRuntime({
+      getClient: async () => client,
+      isAvailable: () => true,
+      liveSessions: new Map(),
+    });
+
+    // Missing workingDirectory must fail closed instead of falling back to process.cwd().
+    const noCwdEvents = await readAllSseEvents(
+      runtime.stream({
+        prompt: 'hello',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon-low',
+        workingDirectory: '',
+      }),
+    );
+    assert.ok(noCwdEvents.some((e) => e.type === 'error' && e.data.includes('工作目录')));
+    assert.equal(transport.sent.some((f) => f.method === 'session/new'), false);
+
+    // Valid cwd with variant `gemini-4-neon-low` MUST call `session/set_model` even though default base is `gemini-4-neon` (high).
+    await readAllSseEvents(
+      runtime.stream({
+        prompt: 'hello low',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon-low',
+        workingDirectory: '/tmp',
+      }),
+    );
+    const setModelFrame = transport.sent.find((f) => f.method === 'session/set_model');
+    assert.ok(setModelFrame, 'variant gemini-4-neon-low must invoke session/set_model instead of being skipped');
+    assert.equal((setModelFrame.params as { modelId: string }).modelId, 'gemini-4-neon-low');
+  });
+
+  it('hides unsupported ACP permission option kinds (e.g. allow_always) instead of mapping them to deny', () => {
+    const filtered = filterSupportedAcpPermissionOptions([
+      { optionId: 'allow', name: 'Allow Once', kind: 'allow_once' },
+      { optionId: 'always', name: 'Always Allow', kind: 'allow_always' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+    ]);
+    assert.deepEqual(filtered, [
+      { optionId: 'allow', name: 'Allow Once', kind: 'allow_once', decision: 'allow' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once', decision: 'deny' },
+    ]);
+  });
 });
 
 describe('Phase 3 — Attachments, permission mode mapping, cross-process switching, and route gates', () => {
@@ -886,6 +1100,7 @@ describe('Phase 3 — Attachments, permission mode mapping, cross-process switch
     );
     assert.ok(valid);
     assert.equal(valid.model, 'gemini-4-neon');
+    assert.equal(valid._antigravityAccount, true);
 
     assert.equal(
       resolveChatMessageRoute(

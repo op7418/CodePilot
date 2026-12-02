@@ -5,7 +5,7 @@
  *   - Request Approval (`default`)     → plain process + `session/set_mode("default")`
  *   - Auto Review (`auto_review`)      → plain process + `session/set_mode("auto")`
  *   - Read-only Plan (`mode === 'plan'`) → plain process + `session/set_mode("plan")`
- *   - Full Access (`full_access`)      → skip_permissions process (`--dangerously-skip-permissions`)
+ *   - Full Access (`full_access`)      → skip_permissions process profile (from ANTIGRAVITY_ALLOWED_ARGS)
  *
  * Plan mode ALWAYS takes precedence over permission_profile (PermissionBoundary #18).
  * Switching between the three plain modes uses `session/set_mode` in place.

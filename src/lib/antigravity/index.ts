@@ -59,6 +59,7 @@ export {
 
 export {
   ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+  ANTIGRAVITY_VARIANT_THOUGHT_SUFFIXES,
   buildAntigravityProviderModelGroup,
   clearAntigravitySessionConfigOptions,
   extractAntigravityModelsFromConfigOptions,
@@ -68,11 +69,19 @@ export {
   invalidateAntigravityModelsCache,
   isAllowedAntigravityModelId,
   listAntigravityModels,
+  matchesAntigravityCatalogModel,
+  parseAntigravityModelSelection,
   parseAntigravityModelsOutput,
   recordAntigravitySessionConfigOptions,
   type AntigravityDiscoveredModel,
   type AntigravityModelFetchOptions,
+  type ParsedAntigravityModelSelection,
 } from './models';
+
+export {
+  filterSupportedAcpPermissionOptions,
+  type SupportedAcpPermissionOption,
+} from './permission-options';
 
 export {
   ANTIGRAVITY_PERMISSION_DENIED_TURN_NOTICE,
