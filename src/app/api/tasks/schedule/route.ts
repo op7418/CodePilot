@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parseInterval, getNextCronTime, ensureSchedulerRunning } from '@/lib/task-scheduler';
+import { isRuntimeId } from '@/lib/runtime/runtime-id';
+import { isRuntimeCallSceneAllowed } from '@/lib/runtime/runtime-catalog';
 
 export async function POST(request: NextRequest) {
   try {
@@ -83,7 +85,39 @@ export async function POST(request: NextRequest) {
         ? 0
         : 1;
 
-    const { createScheduledTask } = await import('@/lib/db');
+    const { createScheduledTask, getSession } = await import('@/lib/db');
+
+    // U7 / pre-Phase 7 gate: reject creating `ai_task` scheduled tasks from an
+    // origin (or explicit) session whose runtime does not accept `scheduled_task`
+    // (e.g. Antigravity Runtime prior to Phase 7).
+    if (kind === 'ai_task') {
+      const candidateSessionId =
+        typeof origin_session_id === 'string' && origin_session_id.trim()
+          ? origin_session_id.trim()
+          : typeof session_id === 'string' && session_id.trim()
+            ? session_id.trim()
+            : '';
+      if (candidateSessionId) {
+        const originSession = getSession(candidateSessionId);
+        if (
+          originSession
+          && (
+            (isRuntimeId(originSession.runtime_pin)
+              && !isRuntimeCallSceneAllowed(originSession.runtime_pin, 'scheduled_task'))
+            || originSession.provider_id === 'antigravity_account'
+          )
+        ) {
+          return NextResponse.json(
+            {
+              error: 'Antigravity 运行时暂不支持定时任务。',
+              code: 'RUNTIME_CALL_SCENE_UNSUPPORTED',
+            },
+            { status: 400 },
+          );
+        }
+      }
+    }
+
     const task = createScheduledTask({
       name, prompt, schedule_type, schedule_value, kind, next_run,
       status: 'active',

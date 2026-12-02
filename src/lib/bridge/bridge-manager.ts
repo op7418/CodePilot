@@ -19,7 +19,7 @@ import { deliver, deliverRendered, chunkText } from './delivery-layer';
 import { PLATFORM_LIMITS as limits } from './types';
 import { markdownToTelegramChunks } from './markdown/telegram';
 import { markdownToDiscordChunks } from './markdown/discord';
-import { getSetting, insertAuditLog, updateChannelBinding } from '../db';
+import { getSession, getSetting, insertAuditLog, updateChannelBinding } from '../db';
 import { setBridgeModeActive } from '../telegram-bot';
 import { escapeHtml } from './adapters/telegram-utils';
 import {
@@ -970,11 +970,19 @@ async function handleCommand(
         response = 'Invalid session ID format. Expected a 32-64 character hex/UUID string.';
         break;
       }
-      const binding = router.bindToSession(msg.address, args);
-      if (binding) {
-        response = `Bound to session <code>${args.slice(0, 8)}...</code>`;
-      } else {
-        response = 'Session not found.';
+      try {
+        const binding = router.bindToSession(msg.address, args);
+        if (binding) {
+          response = `Bound to session <code>${args.slice(0, 8)}...</code>`;
+        } else {
+          response = 'Session not found.';
+        }
+      } catch (err) {
+        if (err instanceof router.BridgeUnsupportedRuntimeError) {
+          response = escapeHtml(err.message);
+        } else {
+          throw err;
+        }
       }
       break;
     }
@@ -1050,13 +1058,14 @@ async function handleCommand(
 
     case '/status': {
       const binding = router.resolve(msg.address);
+      const boundSession = getSession(binding.codepilotSessionId);
       response = [
         '<b>Bridge Status</b>',
         '',
         `Session: <code>${binding.codepilotSessionId.slice(0, 8)}...</code>`,
         `CWD: <code>${escapeHtml(binding.workingDirectory || '~')}</code>`,
         `Mode: <b>${binding.mode}</b>`,
-        `Model: <code>${binding.model || 'default'}</code>`,
+        `Model: <code>${escapeHtml(boundSession?.model || binding.model || 'default')}</code>`,
       ].join('\n');
       break;
     }

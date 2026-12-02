@@ -21,6 +21,24 @@ import {
 } from '../db';
 import { resolveWorkingDirectory } from '../working-directory';
 import { resolveAutomaticSessionRoute } from '../runtime/automatic-session-route';
+import { isRuntimeId } from '../runtime/runtime-id';
+import { isRuntimeCallSceneAllowed } from '../runtime/runtime-catalog';
+
+export class BridgeUnsupportedRuntimeError extends Error {
+  readonly code = 'BRIDGE_RUNTIME_UNSUPPORTED' as const;
+  readonly runtimeId: string;
+
+  constructor(runtimeId: string, message?: string) {
+    super(
+      message
+      || (runtimeId === 'antigravity_runtime'
+        ? 'IM 不支持 Antigravity 会话，请绑定其他运行时的聊天。'
+        : `IM 不支持当前会话的运行时（${runtimeId}），请绑定其他运行时的聊天。`),
+    );
+    this.name = 'BridgeUnsupportedRuntimeError';
+    this.runtimeId = runtimeId;
+  }
+}
 
 function shouldResetResumeForSource(source: string): boolean {
   return source === 'setting' || source === 'home' || source === 'process';
@@ -132,15 +150,19 @@ export function createBinding(
     if (assistantRoot && canonicalMemoryWorkspace(defaultCwd) === assistantRoot
         && (resolved.source === 'requested' || resolved.source === 'setting')) bindAssistantMemory(session.id);
 
+    // U7: IM binding stores ONLY IM chat -> CodePilot session id.
+    // Runtime, provider, and model are read from the session row itself;
+    // `bridge_default_provider_id` / `bridge_default_model` act strictly as
+    // the new-session creation template above.
     return upsertChannelBinding({
       channelType: address.channelType,
       chatId: address.chatId,
       codepilotSessionId: session.id,
       sdkSessionId: '',
       workingDirectory: defaultCwd,
-      model: route.modelId,
+      model: '',
       mode: 'code',
-      providerId: route.providerId,
+      providerId: undefined,
     });
   })();
 }
@@ -155,6 +177,15 @@ export function bindToSession(
   const session = getSession(codepilotSessionId);
   if (!session) return null;
 
+  // U6 / U7: reject binding to any runtime that does not accept the `bridge`
+  // call scene (e.g. Antigravity Runtime).
+  if (isRuntimeId(session.runtime_pin) && !isRuntimeCallSceneAllowed(session.runtime_pin, 'bridge')) {
+    throw new BridgeUnsupportedRuntimeError(session.runtime_pin);
+  }
+  if (session.provider_id === 'antigravity_account') {
+    throw new BridgeUnsupportedRuntimeError('antigravity_runtime');
+  }
+
   const resolved = resolveWorkingDirectory([
     { path: session.sdk_cwd, source: 'session_sdk_cwd' },
     { path: session.working_directory, source: 'session_working_directory' },
@@ -165,15 +196,17 @@ export function bindToSession(
     updateSessionWorkingDirectory(session.id, resolved.path);
   }
 
+  // U7: store only the session link — never copy provider/model onto the
+  // binding so changing the session's route never triggers stale-route errors.
   return upsertChannelBinding({
     channelType: address.channelType,
     chatId: address.chatId,
     codepilotSessionId,
     sdkSessionId: '',
     workingDirectory: resolved.path,
-    model: session.model,
+    model: '',
     mode: 'code',
-    providerId: session.provider_id || undefined,
+    providerId: undefined,
   });
 }
 

@@ -72,22 +72,20 @@ export function getAvailableRuntimes(): AgentRuntime[] {
 export function resolveRuntime(overrideId?: string, providerId?: string): AgentRuntime {
   const settingId = getSetting('agent_runtime');
 
-  // -1. Antigravity Runtime explicit — NEVER falls back to another runtime
-  //     when a session is pinned to Antigravity or targets `antigravity_account`.
-  const explicitAntigravity =
+  // -1. Antigravity Runtime (D6) — NEVER falls back to another runtime whether
+  //     selected explicitly via session pin / `antigravity_account` OR via the
+  //     global `agent_runtime` default.
+  const wantsAntigravity =
     overrideId === 'antigravity_runtime'
-    || providerId === 'antigravity_account';
-  if (explicitAntigravity) {
+    || providerId === 'antigravity_account'
+    || ((!overrideId || overrideId === 'auto') && settingId === 'antigravity_runtime');
+  if (wantsAntigravity) {
     const agy = getRuntime('antigravity_runtime');
     if (agy?.isAvailable()) return agy;
     throw new Error(
-      'Antigravity Runtime is selected for this session, but the `agy` CLI is not installed or unavailable. '
-      + 'Install and sign in to `agy` in your terminal, or start a new chat on another runtime.',
+      'Antigravity Runtime is selected, but the `agy` CLI is not installed or unavailable. '
+      + 'Install and sign in to `agy` in your terminal, or switch to another runtime.',
     );
-  }
-  if ((!overrideId || overrideId === 'auto') && settingId === 'antigravity_runtime') {
-    const agy = getRuntime('antigravity_runtime');
-    if (agy?.isAvailable()) return agy;
   }
 
   // 0. Codex Runtime explicit (override or stored setting) — beats cli_enabled.

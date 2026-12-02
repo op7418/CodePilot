@@ -18,6 +18,7 @@ import { getModelCompat, getProviderCompat } from '@/lib/runtime-compat';
 import { listManagedVirtualProviderModelGroups } from '@/lib/managed-virtual-provider-models';
 import type { SessionRouteIdentity } from '@/lib/db';
 import type { RuntimeId } from './runtime-id';
+import { isRuntimeCallSceneAllowed } from './runtime-catalog';
 
 export const ASSISTANT_PROVIDER_ID_SETTING = 'assistant_provider_id';
 export const ASSISTANT_MODEL_SETTING = 'assistant_model';
@@ -390,11 +391,44 @@ export function resolveAutomaticSessionRoute(
     };
   }
 
-  const runtimeId = overrides.runtimeId || getActiveChatRuntime();
-  // D4 + pre-Phase 7 gate: IM bridge, sub-agents, and (until Phase 7) scheduled
-  // tasks do not route through Antigravity Runtime.
+  const configuredGlobalRuntime = getSetting('agent_runtime');
+  // U6: IM bridge never runs on Antigravity. Check global `agent_runtime`
+  // BEFORE calling `getActiveChatRuntime()` (which invokes `resolveRuntime()`
+  // and fails closed under D6 when `agy` is unavailable) so IM users always
+  // receive the actionable bridge message and can configure another provider
+  // in Bridge Settings.
+  let runtimeId: RuntimeId;
+  if (callScene === 'bridge') {
+    if (
+      overrides.runtimeId === 'antigravity_runtime'
+      || overrides.providerId === 'antigravity_account'
+      || (!overrides.runtimeId && !overrides.providerId && configuredGlobalRuntime === 'antigravity_runtime')
+    ) {
+      throw new AutomaticSessionRouteError(
+        'ROUTE_UNAVAILABLE',
+        'IM 不支持 Antigravity，请在桥接设置里选择其他服务商',
+      );
+    }
+    if (!overrides.runtimeId && overrides.providerId && configuredGlobalRuntime === 'antigravity_runtime') {
+      runtimeId =
+        overrides.providerId === 'codex_account'
+          ? 'codex_runtime'
+          : overrides.providerId === 'env'
+            ? 'claude_code'
+            : 'codepilot_runtime';
+    } else {
+      runtimeId = overrides.runtimeId || getActiveChatRuntime();
+    }
+  } else {
+    runtimeId =
+      overrides.runtimeId
+      || (configuredGlobalRuntime === 'antigravity_runtime'
+        ? 'antigravity_runtime'
+        : getActiveChatRuntime());
+  }
+  // U7 / D4 / pre-Phase 7 gate: check runtime's declared `allowedCallScenes`.
   if (
-    runtimeId === 'antigravity_runtime'
+    !isRuntimeCallSceneAllowed(runtimeId, callScene)
     || overrides.providerId === 'antigravity_account'
   ) {
     throw new AutomaticSessionRouteError(

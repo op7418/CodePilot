@@ -17,6 +17,7 @@
 
 import type { FileAttachment } from '@/types';
 import type { AgentRuntime, RuntimeStreamOptions } from '@/lib/runtime/types';
+import { assertRuntimeCallSceneAllowed } from '@/lib/runtime/runtime-catalog';
 import {
   clearRuntimeSessionRef,
   getRuntimeSessionRef,
@@ -398,6 +399,10 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
 
           void (async () => {
             try {
+              // U7: runtime-level callScene gate — fail closed before touching
+              // provider/model/cwd or spawning `agy`.
+              assertRuntimeCallSceneAllowed('antigravity_runtime', options.callScene);
+
               // Policy U1: only `antigravity_account` is allowed on Antigravity Runtime.
               const requestedProviderId = (options.providerId ?? options.sessionProviderId ?? '').trim();
               if (requestedProviderId && requestedProviderId !== ANTIGRAVITY_ACCOUNT_PROVIDER_ID) {

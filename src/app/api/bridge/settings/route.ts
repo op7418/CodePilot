@@ -72,6 +72,19 @@ export async function PUT(request: Request) {
       );
     }
 
+    if (
+      'bridge_default_provider_id' in settings
+      && String(settings.bridge_default_provider_id).trim() === 'antigravity_account'
+    ) {
+      return NextResponse.json(
+        {
+          error: 'IM 不支持 Antigravity，请在桥接设置里选择其他服务商',
+          code: 'BRIDGE_RUNTIME_UNSUPPORTED',
+        },
+        { status: 400 },
+      );
+    }
+
     for (const [key, value] of Object.entries(settings)) {
       if (BRIDGE_SETTING_KEYS.includes(key as typeof BRIDGE_SETTING_KEYS[number])) {
         setSetting(key, String(value));

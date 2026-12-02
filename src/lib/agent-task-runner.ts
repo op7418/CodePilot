@@ -49,6 +49,7 @@ import type { ScheduledTask, TaskRunStatus } from '@/types';
 import { normalizePermissionProfile } from '@/lib/permission/profile';
 import { classifyHeartbeatOutcome, isHeartbeatContentEmpty } from '@/lib/heartbeat';
 import { isRuntimeId } from '@/lib/runtime/runtime-id';
+import { assertRuntimeCallSceneAllowed } from '@/lib/runtime/runtime-catalog';
 import {
   inspectAssistantRuntimeRoute,
   isHarnessOnlyProviderId,
@@ -114,6 +115,7 @@ export async function ensureTaskBoundSession(task: ScheduledTask): Promise<strin
     if (existing && existing.source === 'task'
       && existing.runtime_binding_state === 'bound'
       && isRuntimeId(existing.runtime_pin)) {
+      assertRuntimeCallSceneAllowed(existing.runtime_pin, 'scheduled_task');
       return existing.id;
     }
     // Otherwise fall through — even if `existing` is defined but
@@ -169,6 +171,11 @@ export async function ensureTaskBoundSession(task: ScheduledTask): Promise<strin
     || !inheritedModel) {
     throw new Error('Scheduled task requires a bound origin session with a complete route.');
   }
+
+  // U7 / pre-Phase 7 gate: check runtime's declared `allowedCallScenes` before
+  // creating a task-bound session so Antigravity chats cannot spawn scheduled
+  // task sessions before Phase 7 lands.
+  assertRuntimeCallSceneAllowed(originSession.runtime_pin, 'scheduled_task');
 
   const newSession = createSession(
     `[Task] ${task.name}`,

@@ -42,6 +42,7 @@ import { predictNativeRuntime } from '../runtime';
 import crypto from 'crypto';
 import { resolveWorkingDirectory } from '../working-directory';
 import { isRuntimeId } from '../runtime/runtime-id';
+import { assertRuntimeCallSceneAllowed } from '../runtime/runtime-catalog';
 
 export interface PermissionRequestInfo {
   permissionRequestId: string;
@@ -145,7 +146,10 @@ export async function processMessage(
   });
 
   try {
-    // Resolve session early — needed for workingDirectory and provider resolution
+    // Resolve session early — needed for workingDirectory and provider resolution.
+    // U7: IM binding maps IM chat -> session id only; runtime, provider, and
+    // model are read directly from the session row so changing the session's
+    // route never breaks IM with stale binding errors.
     const session = getSession(sessionId);
     if (!session
       || session.runtime_binding_state !== 'bound'
@@ -154,10 +158,7 @@ export async function processMessage(
       || !session.model) {
       throw new Error('Bridge session has no bound Runtime route. Recover the session before sending again.');
     }
-    if ((binding.providerId && binding.providerId !== session.provider_id)
-      || (binding.model && binding.model !== session.model)) {
-      throw new Error('Bridge route is stale. Reconnect the channel before sending again.');
-    }
+    assertRuntimeCallSceneAllowed(session.runtime_pin, 'bridge');
 
     // Save user message — persist file attachments to disk using the same
     // <!--files:JSON--> format as the desktop chat route, so the UI can render them.

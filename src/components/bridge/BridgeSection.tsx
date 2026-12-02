@@ -114,7 +114,11 @@ export function BridgeSection() {
       if (res.ok) {
         const data = await res.json();
         if (data.groups && data.groups.length > 0) {
-          setProviderGroups(data.groups);
+          // U6: Antigravity Account does not support IM bridge.
+          const filtered = (data.groups as ProviderModelGroup[]).filter(
+            (g) => g.provider_id !== "antigravity_account",
+          );
+          setProviderGroups(filtered);
         }
       }
     } catch {
@@ -123,9 +127,11 @@ export function BridgeSection() {
   }, []);
 
   useEffect(() => {
-    fetchSettings();
-    fetchModels();
-    fetchRecentPaths();
+    void Promise.resolve().then(() => {
+      void fetchSettings();
+      void fetchModels();
+      void fetchRecentPaths();
+    });
   }, [fetchSettings, fetchModels, fetchRecentPaths]);
 
   const saveSettings = async (

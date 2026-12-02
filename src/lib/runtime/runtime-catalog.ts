@@ -8,6 +8,11 @@
  * explicitly registered; this is not a dynamic third-party code loader.
  */
 
+import {
+  PROVIDER_CALL_SCENES,
+  type ProviderCallScene,
+} from '@/lib/provider-call-policy';
+
 export type RuntimeExposureKey =
   | 'claudecode_sdk'
   | 'native'
@@ -51,6 +56,11 @@ export interface RuntimeRegistration {
    * `false` so users cannot pick a half-wired option in production builds.
    */
   readonly exposedInPicker: boolean;
+  /**
+   * Call scenes this runtime accepts (U7: single source of truth checked at
+   * runtime entrypoints instead of scattering per-caller `if` checks).
+   */
+  readonly allowedCallScenes: readonly ProviderCallScene[];
   readonly packagedRegistration: 'explicit';
 }
 
@@ -68,6 +78,7 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
     },
     icon: 'anthropic',
     exposedInPicker: true,
+    allowedCallScenes: PROVIDER_CALL_SCENES,
     packagedRegistration: 'explicit',
   },
   {
@@ -83,6 +94,7 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
     },
     icon: 'codepilot',
     exposedInPicker: true,
+    allowedCallScenes: PROVIDER_CALL_SCENES,
     packagedRegistration: 'explicit',
   },
   {
@@ -98,6 +110,7 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
     },
     icon: 'openai',
     exposedInPicker: true,
+    allowedCallScenes: PROVIDER_CALL_SCENES,
     packagedRegistration: 'explicit',
   },
   {
@@ -116,8 +129,10 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
       description: 'runtimeSelector.antigravityRuntimeDesc',
     },
     icon: 'antigravity',
-    // Hidden in user-facing pickers until Phase 3 wires ACP streaming + permissions.
+    // Hidden in user-facing pickers until Phase 5 rollout completes.
     exposedInPicker: false,
+    // U6/U7/D4: v1 accepts interactive chat only; Phase 7 will add `scheduled_task`.
+    allowedCallScenes: ['interactive_chat'],
     packagedRegistration: 'explicit',
   },
 ] as const satisfies readonly RuntimeRegistration[];
@@ -199,6 +214,57 @@ export function getPickerVisibleRuntimeIds(): readonly RegisteredRuntimeId[] {
   return BUILTIN_RUNTIME_REGISTRATIONS
     .filter((entry) => isRuntimeRolloutEnabled(entry.id))
     .map((entry) => entry.id);
+}
+
+export class RuntimeCallSceneBlockedError extends Error {
+  readonly code = 'RUNTIME_CALL_SCENE_UNSUPPORTED' as const;
+  readonly runtimeId: RegisteredRuntimeId;
+  readonly callScene: ProviderCallScene;
+
+  constructor(runtimeId: RegisteredRuntimeId, callScene: ProviderCallScene, message?: string) {
+    const displayName = getRuntimeDisplayName(runtimeId, 'zh');
+    const defaultMessage =
+      callScene === 'bridge'
+        ? `IM 不支持 ${displayName} 会话，请在桥接设置里选择其他服务商或绑定其他运行时的聊天。`
+        : callScene === 'scheduled_task'
+          ? `${displayName} 运行时暂不支持定时任务。`
+          : `${displayName} 运行时不支持在调用场景 "${callScene}" 下执行。`;
+    super(message || defaultMessage);
+    this.name = 'RuntimeCallSceneBlockedError';
+    this.runtimeId = runtimeId;
+    this.callScene = callScene;
+  }
+}
+
+export function driverIdToRegisteredRuntimeId(
+  driverId: string,
+): RegisteredRuntimeId | undefined {
+  return BUILTIN_RUNTIME_REGISTRATIONS.find(
+    (entry) => entry.driverId === driverId || entry.id === driverId,
+  )?.id;
+}
+
+export function isRuntimeCallSceneAllowed(
+  id: RegisteredRuntimeId,
+  callScene: ProviderCallScene,
+): boolean {
+  const reg: RuntimeRegistration = requireRuntimeRegistration(id);
+  return reg.allowedCallScenes.includes(callScene);
+}
+
+/**
+ * Shared runtime entry gate (U7): every runtime declares its accepted
+ * `callScene` set in `runtime-catalog.ts`, and execution entrypoints enforce
+ * it fail-closed without switching runtimes.
+ */
+export function assertRuntimeCallSceneAllowed(
+  id: RegisteredRuntimeId,
+  callScene: ProviderCallScene | undefined,
+): void {
+  if (!callScene) return;
+  if (!isRuntimeCallSceneAllowed(id, callScene)) {
+    throw new RuntimeCallSceneBlockedError(id, callScene);
+  }
 }
 
 /**

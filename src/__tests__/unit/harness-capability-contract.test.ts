@@ -141,6 +141,7 @@ describe('HARNESS_CAPABILITIES — catalog hygiene', () => {
       translationKeys: { label: 'test.label', description: 'test.desc' },
       icon: 'codepilot',
       exposedInPicker: false,
+      allowedCallScenes: ['interactive_chat'],
       packagedRegistration: 'explicit',
     };
     for (const cap of liveCapabilities()) {

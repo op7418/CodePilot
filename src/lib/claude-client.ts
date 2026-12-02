@@ -1,4 +1,8 @@
 import { getSessionMemoryWorkspace, canWriteSessionMemory } from '@/lib/memory-binding';
+import {
+  assertRuntimeCallSceneAllowed,
+  driverIdToRegisteredRuntimeId,
+} from './runtime/runtime-catalog';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type {
   SDKAssistantMessage,
@@ -674,10 +678,12 @@ export function streamClaude(options: ClaudeStreamOptions): ReadableStream<strin
     const agyRt = getRuntime('antigravity_runtime');
     if (agyRt?.isAvailable()) {
       runtime = agyRt;
-    } else if (isAntigravityAccountProvider || options.sessionRuntimePin === 'antigravity_runtime') {
+    } else {
+      // D6: global default Antigravity or explicit session pin / account
+      // MUST fail closed when `agy` is unavailable — never fall back.
       throw new Error(
-        'Antigravity Runtime is selected for this session, but the `agy` CLI is not installed or unavailable — '
-        + 'install and sign in to `agy` in your terminal, or start a new chat on another runtime.',
+        'Antigravity Runtime is selected, but the `agy` CLI is not installed or unavailable — '
+        + 'install and sign in to `agy` in your terminal, or switch to another runtime.',
       );
     }
   } else if (isCodexAccountProvider) {
@@ -792,6 +798,14 @@ export function streamClaude(options: ClaudeStreamOptions): ReadableStream<strin
         'Codex Runtime is not registered or not available — install codex CLI ' +
         '(or set CODEX_BIN) and retry.',
     );
+  }
+
+  // U7: uniform runtime-level callScene gate — checked right after runtime
+  // selection so every caller (chat, IM bridge, scheduled task, assistant,
+  // future entrypoints) is enforced in one place without falling back.
+  const resolvedRegisteredRuntimeId = driverIdToRegisteredRuntimeId(runtime.id);
+  if (resolvedRegisteredRuntimeId) {
+    assertRuntimeCallSceneAllowed(resolvedRegisteredRuntimeId, options.callScene);
   }
 
   // Phase 5e round 8 (2026-05-18) — symmetric guardrail for claude_code
