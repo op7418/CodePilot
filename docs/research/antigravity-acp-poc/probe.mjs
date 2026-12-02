@@ -230,6 +230,22 @@ const scenarios = {
     ]);
     summary.concurrent = { a, b, ra, rb };
   },
+  async resume_only() {
+    summary.initialize = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo }, 30000);
+    const sessionIds = (process.env.PROBE_SESSION_IDS || process.env.PROBE_SESSION_ID || '').split(',').filter(Boolean);
+    summary.resumes = [];
+    for (const sid of sessionIds) {
+      const res = await request('session/resume', { sessionId: sid, cwd: workspace, mcpServers: [] }, 60000);
+      summary.resumes.push({ sessionId: sid, cwd: workspace, response: res });
+    }
+    if (process.env.PROBE_PROMPT && sessionIds.length === 1 && !summary.resumes[0]?.response?.error) {
+      summary.prompt = await request(
+        'session/prompt',
+        { sessionId: sessionIds[0], prompt: text(process.env.PROBE_PROMPT) },
+        240000,
+      );
+    }
+  },
   async config() {
     const sessionId = await handshake();
     const calls = JSON.parse(process.env.PROBE_CALLS || '[]');

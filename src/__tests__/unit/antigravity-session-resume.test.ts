@@ -41,6 +41,7 @@ import {
 import {
   ANTIGRAVITY_SESSION_NOT_FOUND_CODE,
   ANTIGRAVITY_SESSION_NOT_FOUND_MESSAGE,
+  isAntigravitySessionNotFoundRpcError,
   parseAntigravitySessionNotFoundPayload,
 } from '@/lib/antigravity/session-error';
 import type { AcpJsonRpcId } from '@/lib/antigravity/types';
@@ -625,11 +626,16 @@ describe('Phase 4 — Lost-session fail-closed error, user-confirmed reset with 
         return;
       }
       if (msg.method === 'session/resume') {
+        const deletedFixture = loadFixture('resume-deleted-session.ndjson');
+        const realErr = deletedFixture.find(
+          (r) => r.dir === 'agent->client' && r.frame.error !== undefined,
+        )?.frame.error as { code: number; message: string };
+        assert.ok(realErr, 'resume-deleted-session.ndjson must contain real agy error frame');
         queueMicrotask(() =>
           transport.emitFromAgent({
             jsonrpc: '2.0',
             id: msg.id,
-            error: { code: -32602, message: 'Session not found: acp-deleted-externally' },
+            error: realErr,
           }),
         );
         return;
@@ -842,6 +848,223 @@ describe('Phase 4 — Lost-session fail-closed error, user-confirmed reset with 
     assert.equal(parseAntigravitySessionNotFoundPayload(errEv.data), null);
     assert.ok(errEv.data.includes('尚未登录'));
     assert.equal(getRuntimeSessionRef(chatSession.id, 'antigravity_runtime')?.token, 'acp-auth-check');
+  });
+
+  it('classifies real agy 1.5.21 nonexistent/deleted resume fixtures as session-not-found while keeping transient/internal RPC errors retryable', async () => {
+    // 1. Replay both real captured error fixtures (`resume-nonexistent-session.ndjson`, `resume-deleted-session.ndjson`).
+    for (const fixtureName of ['resume-nonexistent-session.ndjson', 'resume-deleted-session.ndjson']) {
+      const rows = loadFixture(fixtureName);
+      const errFrames = rows
+        .filter((r) => r.dir === 'agent->client' && r.frame.error !== undefined)
+        .map((r) => r.frame.error as { code: number; message: string });
+      assert.ok(errFrames.length > 0, `${fixtureName} must have at least one error frame`);
+      for (const err of errFrames) {
+        assert.equal(
+          isAntigravitySessionNotFoundRpcError(err.code, err.message),
+          true,
+          `${fixtureName} real error (${err.code}: ${err.message}) must classify as session-not-found`,
+        );
+      }
+    }
+
+    // 2. Generic -32603 internal errors, param errors, and auth errors MUST NOT trigger session-not-found.
+    assert.equal(isAntigravitySessionNotFoundRpcError(-32603, 'Internal server error'), false);
+    assert.equal(isAntigravitySessionNotFoundRpcError(-32603, 'Upstream request timed out'), false);
+    assert.equal(isAntigravitySessionNotFoundRpcError(-32602, 'Invalid params: invalid cwd'), false);
+    assert.equal(isAntigravitySessionNotFoundRpcError(-32602, 'Unknown model ID: gemini-bad'), false);
+    assert.equal(isAntigravitySessionNotFoundRpcError(-32000, 'Authentication required'), false);
+
+    // 3. Runtime end-to-end: a transient `-32603 Internal server error` on `session/resume`
+    //    must surface as a normal retryable error (NOT ANTIGRAVITY_SESSION_NOT_FOUND) and allow retry.
+    const chatSession = createSession(
+      'Transient Resume Error Chat',
+      'gemini-4-neon',
+      '',
+      '/tmp',
+      'code',
+      ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+      undefined,
+      undefined,
+      undefined,
+      { runtimeId: 'antigravity_runtime', state: 'bound', source: 'first_execution' },
+    );
+    createdSessionIds.push(chatSession.id);
+    setRuntimeSessionRef(chatSession.id, { runtimeId: 'antigravity_runtime', token: 'acp-transient-1' });
+
+    const transport = new ScriptedAcpTransport();
+    const client = new AntigravityAcpClient(transport, { version: '0.69.0', requestTimeoutMs: 5_000 });
+    let resumeAttempts = 0;
+    transport.setOnSend((msg) => {
+      if (msg.method === 'initialize') {
+        queueMicrotask(() =>
+          transport.emitFromAgent({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: {},
+              agentInfo: { name: 'Antigravity ACP Server', version: '1.5.21' },
+            },
+          }),
+        );
+        return;
+      }
+      if (msg.method === 'session/resume') {
+        resumeAttempts += 1;
+        if (resumeAttempts === 1) {
+          queueMicrotask(() =>
+            transport.emitFromAgent({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32603, message: 'Internal server error: temporary I/O failure' },
+            }),
+          );
+        } else {
+          // Second attempt succeeds AND returns a rotated/canonical sessionId to verify DB sync.
+          queueMicrotask(() =>
+            transport.emitFromAgent({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                sessionId: 'acp-transient-canonical-2',
+                models: { availableModels: [], currentModelId: 'gemini-4-neon' },
+              },
+            }),
+          );
+        }
+        return;
+      }
+      if (msg.method === 'session/prompt') {
+        const sid = (msg.params as { sessionId: string }).sessionId;
+        queueMicrotask(() => {
+          transport.emitFromAgent({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: sid,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'RETRY_OK' } },
+            },
+          });
+          transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        });
+      }
+    });
+    await client.initialize();
+
+    const runtime = createAntigravityRuntime({
+      getClient: async () => client,
+      isAvailable: () => true,
+      liveSessions: new Map(),
+    });
+
+    // Attempt 1: transient -32603 -> plain error, NOT session-not-found, persisted ref intact.
+    const attempt1 = await readAllSseEvents(
+      runtime.stream({
+        prompt: 'try 1',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon',
+        workingDirectory: '/tmp',
+      }),
+    );
+    const err1 = attempt1.find((e) => e.type === 'error');
+    assert.ok(err1);
+    assert.equal(parseAntigravitySessionNotFoundPayload(err1.data), null, 'transient -32603 must NOT show lost-session banner');
+    assert.ok(err1.data.includes('temporary I/O failure'));
+    assert.equal(getRuntimeSessionRef(chatSession.id, 'antigravity_runtime')?.token, 'acp-transient-1');
+
+    // Attempt 2: retry succeeds, and DB ref updates to the returned canonical sessionId.
+    const attempt2 = await readAllSseEvents(
+      runtime.stream({
+        prompt: 'try 2',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon',
+        workingDirectory: '/tmp',
+      }),
+    );
+    assert.equal(attempt2.filter((e) => e.type === 'error').length, 0);
+    assert.equal(attempt2.filter((e) => e.type === 'text').map((e) => e.data).join(''), 'RETRY_OK');
+    assert.equal(
+      getRuntimeSessionRef(chatSession.id, 'antigravity_runtime')?.token,
+      'acp-transient-canonical-2',
+      'returned sessionId differing from persisted value must sync back to DB',
+    );
+  });
+
+  it('replays real resume-different-cwd.ndjson fixture and preserves context across a changed working directory', async () => {
+    const rows = loadFixture('resume-different-cwd.ndjson');
+    const resumeReq = rows.find((r) => r.dir === 'client->agent' && r.frame.method === 'session/resume');
+    const resumeResp = rows.find((r) => r.dir === 'agent->client' && r.frame.id === resumeReq?.frame.id);
+    const promptReq = rows.find((r) => r.dir === 'client->agent' && r.frame.method === 'session/prompt');
+    assert.ok(resumeReq?.frame.params && resumeResp?.frame.result && promptReq);
+
+    const fixtureSid = (resumeReq.frame.params as { sessionId: string }).sessionId;
+    const returnedSid = (resumeResp.frame.result as { sessionId?: string }).sessionId;
+    assert.equal(returnedSid, fixtureSid, 'real agy 1.5.21 returns the same sessionId on different-cwd resume');
+
+    const chatSession = createSession(
+      'Different Cwd Resume Chat',
+      'gemini-4-neon',
+      '',
+      '/tmp',
+      'code',
+      ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+      undefined,
+      undefined,
+      undefined,
+      { runtimeId: 'antigravity_runtime', state: 'bound', source: 'first_execution' },
+    );
+    createdSessionIds.push(chatSession.id);
+    setRuntimeSessionRef(chatSession.id, { runtimeId: 'antigravity_runtime', token: fixtureSid });
+
+    const promptIdx = rows.indexOf(promptReq);
+    const afterPrompt = rows.slice(promptIdx + 1).filter((r) => r.dir === 'agent->client');
+    const transport = new ScriptedAcpTransport();
+    const client = new AntigravityAcpClient(transport, { version: '0.69.0', requestTimeoutMs: 5_000 });
+    transport.setOnSend((msg) => {
+      if (msg.method === 'initialize') {
+        const initResp = rows.find((r) => r.dir === 'agent->client' && r.frame.id === 1);
+        queueMicrotask(() => transport.emitFromAgent({ ...initResp!.frame, id: msg.id }));
+        return;
+      }
+      if (msg.method === 'session/resume') {
+        queueMicrotask(() => transport.emitFromAgent({ ...resumeResp.frame, id: msg.id }));
+        return;
+      }
+      if (msg.method === 'session/prompt') {
+        queueMicrotask(() => {
+          for (const row of afterPrompt) {
+            transport.emitFromAgent(row.frame.id !== undefined ? { ...row.frame, id: msg.id } : row.frame);
+          }
+        });
+      }
+    });
+    await client.initialize();
+
+    const runtime = createAntigravityRuntime({
+      getClient: async () => client,
+      isAvailable: () => true,
+      liveSessions: new Map(),
+    });
+    const events = await readAllSseEvents(
+      runtime.stream({
+        prompt: 'What code word did I ask you to remember?',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon',
+        workingDirectory: '/tmp/other-project-dir',
+      }),
+    );
+
+    assert.equal(events.filter((e) => e.type === 'error').length, 0);
+    const reply = events.filter((e) => e.type === 'text').map((e) => e.data).join('');
+    assert.ok(reply.toLowerCase().includes('walnut'));
+    const sentResume = transport.sent.find((f) => f.method === 'session/resume');
+    assert.equal((sentResume?.params as { cwd: string }).cwd, '/tmp/other-project-dir');
   });
 
   it('deleting a CodePilot Antigravity chat only deletes local DB state and never touches agy', async () => {

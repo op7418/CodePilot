@@ -30,6 +30,39 @@ export class AntigravitySessionNotFoundError extends Error {
   }
 }
 
+/**
+ * Narrow classifier for `session/resume` JSON-RPC errors that mean the
+ * persisted session is actually missing/unreadable in `agy`.
+ *
+ * Grounded in real `agy` 1.5.21 wire captures (`resume-nonexistent-session.ndjson`,
+ * `resume-deleted-session.ndjson`), which both return:
+ *   `{ code: -32603, message: "Failed to read session <id>; retry, or load it with session/load" }`
+ *
+ * Deliberately rejects generic `-32603` internal errors (e.g. upstream
+ * timeouts, transient I/O errors), `-32602` unrelated parameter errors (e.g.
+ * unknown model ID), and `-32000` auth errors so temporary failures remain
+ * retryable without pushing the user to discard their Antigravity context.
+ */
+export function isAntigravitySessionNotFoundRpcError(
+  code: number,
+  message: string,
+): boolean {
+  if (code === -32000 || /authentication\s+required/i.test(message)) {
+    return false;
+  }
+  const trimmed = message.trim();
+  if (code === -32603 && /^Failed to read session\b/i.test(trimmed)) {
+    return true;
+  }
+  if (/\bsession\b[^.\n]*\b(?:not found|does not exist|no such|missing|deleted|unknown)\b/i.test(trimmed)) {
+    return true;
+  }
+  if (/\b(?:unknown|missing|invalid)\s+session(?:\s+id)?\b/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
 export function formatAntigravitySessionNotFoundPayload(details?: string): string {
   const payload: AntigravitySessionNotFoundPayload = {
     code: ANTIGRAVITY_SESSION_NOT_FOUND_CODE,

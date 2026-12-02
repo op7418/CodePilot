@@ -83,7 +83,10 @@
 
 ## 会话恢复与配置
 
-- `session/resume { sessionId, cwd, mcpServers: [] }`：不重放历史，返回值与 `session/new` 同形，上下文保留。新进程里可用。
+- `session/resume { sessionId, cwd, mcpServers: [] }`：不重放历史，返回值与 `session/new` 同形（含 `sessionId`，实测与传入值一致），上下文保留。新进程里可用。
+- `session/resume` 边界实测（2026-12-02，临时会话均已用 `agy conversations clean` 删除）：
+  - 不存在的 ID（伪造 UUID 或任意字符串，`resume-nonexistent-session.ndjson`）以及已通过 `agy conversations clean` 删除的会话（`resume-deleted-session.ndjson`）均返回同一错误：`{ code: -32603, message: "Failed to read session <sessionId>; retry, or load it with session/load" }`。
+  - 传入与创建时**不同的现存 `cwd`**（`resume-different-cwd.ndjson`）：`session/resume` 成功，返回相同的 `sessionId`，追问完整保留上下文（准确回忆 code word）。
 - `session/load`：先用 `user_message_chunk` / `agent_message_chunk` 重放全部历史，再返回同形结果，上下文同样保留。
 - `session/list {}`：返回本机该账号的全部会话（`sessionId`、`cwd`、`title`、`updatedAt`），不区分是哪个客户端建的。
 - `session/set_config_option { sessionId, configId, value }`：返回完整 `configOptions`，并推送 `config_option_update`。
@@ -165,6 +168,9 @@
 | `resume-plain-to-skip-permissions.ndjson` | 普通进程里建会话记词，在 `--dangerously-skip-permissions` 进程里 `session/resume` 后回忆并写文件 + 跑命令（0 次权限请求） |
 | `mode-auto-tools.ndjson` | `session/set_mode("auto")` 下写文件 + `cat` + `rm`（0 次权限请求） |
 | `mode-plan-write-attempt.ndjson` | `session/set_mode("plan")` 下要求写文件 + 跑命令，仅探查并输出 `implementation_plan.md` |
+| `resume-nonexistent-session.ndjson` | `session/resume` 传伪造 UUID 与非 UUID 字符串，实测返回 `-32603 "Failed to read session <id>; retry, or load it with session/load"` |
+| `resume-deleted-session.ndjson` | 新建会话并用 `agy conversations clean` 删除后再 `session/resume`，实测返回同一 `-32603 "Failed to read session <id>; retry, or load it with session/load"` |
+| `resume-different-cwd.ndjson` | 用与建会话时不同的现存 `cwd` 调 `session/resume`，实测成功、返回相同 `sessionId` 且保留上下文 |
 | `headless-stream-json.ndjson` | `agy -p … --output-format stream-json` |
 | `headless-usage.json` | `agy -p "/usage" --output-format json` |
 | `cli-models.tsv` | `agy models` 非 TTY 管道输出（TSV，与 `session/new` `availableModels` 一致） |
@@ -185,6 +191,7 @@ node docs/research/antigravity-acp-poc/probe.mjs <scenario> <out.ndjson>
 | `cancel` | 等权限请求挂起后发 `session/cancel` | `PROBE_PERMISSION=hold`、`PROBE_PROMPT` |
 | `resume` | 发一个带暗号的 turn，再调 `session/list`，输出 `sessionId` 供下一步用 | |
 | `load` | 新进程里恢复会话并追问暗号 | `PROBE_SESSION_ID`、`PROBE_LOAD_METHOD`（默认 `session/load`，可改 `session/resume`）、`PROBE_CWD` |
+| `resume_only` | 握手后对一个或多个 ID 调 `session/resume`（可选追问） | `PROBE_SESSION_IDS`（逗号分隔）或 `PROBE_SESSION_ID`、`PROBE_CWD`、`PROBE_PROMPT` |
 | `raw` | 发任意 content block | `PROBE_PROMPT_JSON`（content block 数组） |
 | `concurrent` | 同一进程两个会话并行 | |
 | `config` | 握手后依次发送任意会话级请求 | `PROBE_CALLS`（`[[method, params], …]`，自动补 `sessionId`） |

@@ -67,6 +67,7 @@ import {
 import {
   AntigravitySessionNotFoundError,
   formatAntigravitySessionNotFoundPayload,
+  isAntigravitySessionNotFoundRpcError,
 } from './session-error';
 import type {
   AcpAvailableCommand,
@@ -462,10 +463,18 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
                   try {
                     opened = await client.resumeSession(persistedAcpSessionId, cwd);
                   } catch (resumeErr) {
-                    if (resumeErr instanceof AntigravityRpcError && !resumeErr.isAuthRequired) {
+                    if (
+                      resumeErr instanceof AntigravityRpcError
+                      && isAntigravitySessionNotFoundRpcError(resumeErr.code, resumeErr.message)
+                    ) {
                       throw new AntigravitySessionNotFoundError(resumeErr.message);
                     }
                     throw resumeErr;
+                  }
+                  // Keep DB and live state aligned if `agy` ever returns a
+                  // canonicalized or rotated `sessionId` on `session/resume`.
+                  if (opened.sessionId && opened.sessionId !== persistedAcpSessionId) {
+                    sessionStore.set(chatSessionId, opened.sessionId);
                   }
                 } else {
                   opened = await client.createSession(cwd);
@@ -513,7 +522,7 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
                   if (
                     live.profile !== targetPermission.profile
                     && switchErr instanceof AntigravityRpcError
-                    && !switchErr.isAuthRequired
+                    && isAntigravitySessionNotFoundRpcError(switchErr.code, switchErr.message)
                   ) {
                     throw new AntigravitySessionNotFoundError(switchErr.message);
                   }
@@ -521,6 +530,10 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
                 }
                 live.profile = switched.profile;
                 live.acpMode = switched.acpMode;
+                if (switched.resumedOpen?.sessionId && switched.resumedOpen.sessionId !== live.acpSessionId) {
+                  live.acpSessionId = switched.resumedOpen.sessionId;
+                  sessionStore.set(chatSessionId, live.acpSessionId);
+                }
                 if (switched.resumedOpen?.configOptions && switched.resumedOpen.configOptions.length > 0) {
                   live.configOptions = switched.resumedOpen.configOptions;
                   recordAntigravitySessionConfigOptions(chatSessionId, live.configOptions);

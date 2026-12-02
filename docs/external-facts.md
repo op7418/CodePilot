@@ -66,12 +66,14 @@
 - `agy acp` 是 ACP v1 stdio 服务，`agentInfo.name` 为 `Antigravity ACP Server`。能力：`loadSession`、会话 `resume / close / load / list / additionalDirectories`、图片输入、内嵌资源；不支持音频。`authMethods`：`oauth-personal`、`oauth-business`、`gemini-api-key`、`agent-platform`。
 - `initialize` 返回 `_meta.antigravity.systemPrompt.append: true`。没有核实它是否属于条款里的「supported prompt extensions」。
 - `session/new` 返回 20 个带档位后缀的模型 ID（Gemini 4 Neon / Carbon / Hydrogen、三个 Orchestrator、Claude Opus 5.5、Claude Sonnet 5.5），以及 `model` / `thought_level` / `mode` 三个 `configOptions`。`thought_level` 为 low / medium / high / xhigh，可选项随模型变化。客户端自报 `codepilot` 时也返回了两个 Claude 模型；未实测选中后 turn 能否执行。
-- `agy models` 在管道输出（非 TTY）时向 stdout 输出纯 TSV（`<modelId>\t<Display Name>`，与 `session/new` 的 `models.availableModels` 20 项一致），加载提示走 stderr，不创建会话；样本见 `docs/research/antigravity-acp-poc/fixtures/cli-models.tsv`。
+- `agy models` 在管道输出（非 TTY）时向 stdout 输出纯 TSV（`<modelId>\t<Display Name>`，与 `session/new` 的 `models.availableModels` 20 项一致），加载提示走 stderr，不创建会话；样本见 `docs/research/antigravity-acp-poc/fixtures/cli-models.tsv`。注意 `agy models` 输出的带思考档位变体 ID 以 `-low` / `-medium` / `-high` / `-xhigh` 结尾，且不含 `configOptions`；若未来出现名称天然以这四个词结尾的基础模型，仅按后缀归并会产生误合并，需结合会话 `configOptions` 复核。
 - 只调用 `initialize` + `session/new`（不发任何 `session/prompt`）**仍会在 `agy conversations list` 中留下会话记录**（2026-12-02 实测确认，测试会话已用 `agy conversations clean` 删除）；因此禁止为了获取模型列表而建空会话。
 - 模式四个：`default`（编辑和命令前询问）、`accept-edits`、`auto`（安全命令自动批准，不可逆操作询问）、`plan`。2026-12-02 实测：`auto` 下工作区内写文件、`cat`、`rm` 均由 `agy` 自动放行（0 次权限请求）；`plan` 下要求写文件与跑命令时未改动工作区目标文件、未执行目标命令，仅只读探查并在自身 artifact 目录写 `implementation_plan.md` 请用户审阅。
 - 权限走 `session/request_permission`，选项只有 `allow_once` 和 `reject_once`。工作区内读文件不请求权限。拒绝后该 turn 直接以 `end_turn` 结束，没有后续模型文本。
 - 取消用 `session/cancel` 通知，`session/prompt` 返回 `stopReason: "cancelled"`；挂起的权限请求不需要回应。
-- `session/resume` 跨进程可用，不重放历史；`session/load` 会把全部历史重放成 `user_message_chunk` / `agent_message_chunk`。两者都保留上下文。
+- `session/resume` 跨进程可用，不重放历史；`session/load` 会把全部历史重放成 `user_message_chunk` / `agent_message_chunk`。两者都保留上下文。2026-12-02 边界实测：
+  - 传入不存在的 ID 或已用 `agy conversations clean` 删除的会话 ID，`session/resume` 均返回 `{ code: -32603, message: "Failed to read session <sessionId>; retry, or load it with session/load" }`（样本 `resume-nonexistent-session.ndjson`、`resume-deleted-session.ndjson`）。
+  - 传入与创建时不同的现存 `cwd` 时，`session/resume` 成功，返回相同的 `sessionId` 且完整保留上下文（样本 `resume-different-cwd.ndjson`）。
 - `session/list` 返回该账号在本机的全部会话，包括用户在终端里建的，不按客户端区分。
 - 同一个 `agy acp` 进程可以并行跑多个会话的 turn，事件按 `sessionId` 区分。
 - 每个 turn 推送 `usage_update { used, size }`（size 实测 1048576）和 harness 自动生成的会话标题 `session_info_update { title }`；`session/prompt` 响应带 input / output / cached / thought token 数，没有金额。最小 turn 约 15.6K input tokens。
