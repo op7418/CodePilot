@@ -8,6 +8,7 @@
 
 | 文件 | 主题 |
 |------|------|
+| [antigravity-acp-poc/](antigravity-acp-poc/README.md) | **Antigravity CLI（agy 1.5.21）ACP / headless 协议实测**：只运行用户安装的未修改二进制，如实自报 `codepilot`，不读凭据、不挂 MCP。确认 ACP v1 握手、模型 / 模式 / thought_level 配置、权限只有允许一次 / 拒绝一次、取消、`session/resume` 跨进程不重放、单进程多会话并行、图片与文件输入、`/usage` 结构化额度、`--dangerously-skip-permissions`（对应 Turbo）在 ACP 下生效；含 16 个脱敏帧样本和探针脚本。未登录、Claude 模型实际可用性、`plan` 是否只读、Windows / Linux 未验证 |
 | [memory-products-codepilot-2026-09-21.md](memory-products-codepilot-2026-09-21.md) | MemCode 同名身份待确认；对照 Claude-Mem / Mem0 / Graphiti / Hindsight 与现有记忆，建议先修正文漏召回和 Native 读取边界，再补来源、更正/遗忘、作用域与预算；含修复前合成复现；#96–97 本地修复验证见执行计划 |
 | t3code-runtime-adaptation-and-switching-2026-09-01.md | **T3 Code 最新 Runtime 适配复盘 + CodePilot 会话内切换取舍**：更新到 `pingdotgg/t3code@8b033de48`（最新 main，较 `v0.0.38-nightly.20260901.1245` 多 4 提交），核验稳定 ProviderAdapter / Driver-instance / continuation group / 服务端切换校验 / 用量与自动压缩；确认 T3 已开始线程锁定 Driver，只在同 continuation group 且 adapter 明示支持时换模型或账号。对照 CodePilot 三 Runtime 发现 Claude 走历史重包装、Native 走 DB 重放、Codex 只续自己的 thread，当前原地切换存在 Codex 首次丢历史与回切旧分支。建议保留多 Runtime，但第一轮后锁定会话所有者，跨 Runtime 改为带明确交接包的新聊天分支；区分受影响长 API 会话的缓存收益与全产品平均收益，不虚报 78.5% 为整站降本 |
 | browser-webcontentsview-poc/ | **Browser WebContentsView 隔离 POC（BLOCKED / INCONCLUSIVE；路线已取代）**：Electron 40.10.6 / macOS arm64 的 9 项局部安全基线通过；首轮 SIGTRAP 因 observer 内 `loadURL()` 的非 canonical 序列而失效，修订 harness 又停在 `app.whenReady()` 前；Windows/Linux、IME、focus、packaged 均未执行。2026-08-26 用户选择 hardened `<webview>` MVP；本研究不再阻塞产品，也不伪造 GO |

@@ -272,6 +272,7 @@ Provider 或模型切换后，descriptor 必须从同一 runtime-filtered group 
 - **2026-08-15** 扩展 effort 版本门改为复用 app-server auto-review 已使用的严格 semver/prerelease 比较器；只接受 bare release、锚定的 `codex-cli <release>`，或锚定的 `Codex Desktop/<release>` app-server user agent，稳定版 `0.144.2` 可用但同 core 的 alpha 不可用，避免无关 user-agent 中的版本误命中。production smoke 进一步钉住 ChatGPT.app 当前 `Codex Desktop/0.147.0-alpha.6.5 (...)` 格式，防止严格化时误拒真实 bundle。
 - **2026-08-26** GLM-5.3-Flash 复用第一方 preset-scoped 双 transport：Claude 发 `glm-5.3-flash[1m]`，Codex Responses 发 `glm-5.3-flash`；两路径都只开放官方 Low/High/Max、默认 Max，Flash 额外开放 vision。ID override、effort alias 与 vision 都不能按名称泄漏到聚合 Provider；Codex 工具页示例目录尚未同步 Flash，真实套餐 turn 继续留在 Smoke Ledger，不用 synthetic body 冒充 entitlement。
 - **2026-08-26 review P3** GLM 文档只承诺 1M，官方配置使用 1,000,000；catalog 与 fallback 统一从 1,048,576 降为 1,000,000，并修正旧模型自动路由的 overview 引用。此变更宁可保守显示容量，也不允许无来源的 4.7% 余量。
+- **2026-12-02** 用户决定：新增的运行时只用它自带的模型和账号，不再给新运行时接第三方服务商；此前已经接好的组合（Claude Code 与 Codex 下的第三方服务商）保留，不再新增。助理继续固定 `codepilot_runtime`，不使用任何第三方运行时。首个适用对象是 Antigravity（计划见 `docs/exec-plans/active/antigravity-runtime.md`）。
 
 
 ## 2026-09-05 Astra 上下文与模型发现

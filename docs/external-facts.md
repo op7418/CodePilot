@@ -59,7 +59,24 @@
 - 违规后果是暂停 Antigravity 访问，有申诉途径，不影响 Google 账号其他服务。
 - 第 5 条：交互数据默认用于改进 Google 的产品和模型，可在设置里关闭；关闭后仍会用于提供服务和安全。
 - 第 8 条：主模型选第三方模型时受该模型条款约束，Anthropic 模型适用其商业条款。
-- 条款没有提到额度查询。未实测：CLI 的 ACP / headless 协议细节，本机未安装。
+- 条款没有提到额度查询。
+
+### Antigravity CLI `agy` 1.5.21（2026-12-02，macOS arm64 本机实测，个人账号）
+
+- `agy acp` 是 ACP v1 stdio 服务，`agentInfo.name` 为 `Antigravity ACP Server`。能力：`loadSession`、会话 `resume / close / load / list / additionalDirectories`、图片输入、内嵌资源；不支持音频。`authMethods`：`oauth-personal`、`oauth-business`、`gemini-api-key`、`agent-platform`。
+- `initialize` 返回 `_meta.antigravity.systemPrompt.append: true`。没有核实它是否属于条款里的「supported prompt extensions」。
+- `session/new` 返回 20 个带档位后缀的模型 ID（Gemini 4 Neon / Carbon / Hydrogen、三个 Orchestrator、Claude Opus 5.5、Claude Sonnet 5.5），以及 `model` / `thought_level` / `mode` 三个 `configOptions`。`thought_level` 为 low / medium / high / xhigh，可选项随模型变化。客户端自报 `codepilot` 时也返回了两个 Claude 模型；未实测选中后 turn 能否执行。
+- 模式四个：`default`（编辑和命令前询问）、`accept-edits`、`auto`（安全命令自动批准，不可逆操作询问）、`plan`。未实测 `plan` 是否只读。
+- 权限走 `session/request_permission`，选项只有 `allow_once` 和 `reject_once`。工作区内读文件不请求权限。拒绝后该 turn 直接以 `end_turn` 结束，没有后续模型文本。
+- 取消用 `session/cancel` 通知，`session/prompt` 返回 `stopReason: "cancelled"`；挂起的权限请求不需要回应。
+- `session/resume` 跨进程可用，不重放历史；`session/load` 会把全部历史重放成 `user_message_chunk` / `agent_message_chunk`。两者都保留上下文。
+- `session/list` 返回该账号在本机的全部会话，包括用户在终端里建的，不按客户端区分。
+- 同一个 `agy acp` 进程可以并行跑多个会话的 turn，事件按 `sessionId` 区分。
+- 每个 turn 推送 `usage_update { used, size }`（size 实测 1048576）和 harness 自动生成的会话标题 `session_info_update { title }`；`session/prompt` 响应带 input / output / cached / thought token 数，没有金额。最小 turn 约 15.6K input tokens。
+- `agy -p "/usage" --output-format json` 的 `command.data.groups[].buckets[]` 给出 `id`（`gemini-weekly` / `gemini-5h` / `3p-weekly` / `3p-5h`）、`window`、`remaining_fraction`、`reset_time`；不消耗额度。没用过的 bucket `reset_time` 是 `1970-01-01T00:00:00Z`。
+- 官方权限文档（antigravity.google/docs/permissions，2026-12-02 读）：桌面版权限预设为 Request Review / Default / Auto / Turbo；Turbo 关闭终端沙箱、命令不受限、可访问整个文件系统，浏览器上传文件仍需逐次批准。CLI 的 `--dangerously-skip-permissions` 等同 `toolPermission: always-proceed`；`auto` 模式下沙箱内命令直接执行，沙箱外命令自动评估，只有高风险或不可逆操作才询问。allow / ask / deny 规则始终优先于预设。
+- 实测 `agy acp --dangerously-skip-permissions`：写文件和跑命令不再发 `session/request_permission`；`session/new` 返回的模式仍是 `default`（参数不体现在模式里）；参数是进程级的；带参数进程里建的会话可在不带参数的进程里 `session/resume`，反方向未测。- `agy acp --help` 还列出面向内部的参数（`--cloud_code_endpoint`、`--override_user_agent_name`、`--use_stubby_auth`、`--gemini-dir` 等）；顶层有 `--settings`、`--mode`、`--sandbox`。
+- 未实测：未登录时的错误与 `authenticate` 流程、Windows / Linux、ACP elicitation、turn 进行中追加 prompt。完整记录和帧样本在 `docs/research/antigravity-acp-poc/`。
 
 ### 智谱 GLM Coding Plan（2026-08-26；标 08-14 的为当时快照）
 
