@@ -13,6 +13,7 @@ import { assertPackagedRuntimeDrivers } from './runtime-catalog';
 import { nativeRuntime } from './native-runtime';
 import { sdkRuntime } from './sdk-runtime';
 import { codexRuntime } from '@/lib/codex/runtime';
+import { antigravityRuntime } from '@/lib/antigravity/runtime';
 
 // Register built-in runtimes
 registerRuntime(nativeRuntime);
@@ -21,6 +22,8 @@ registerRuntime(sdkRuntime);
 // the runtime registry resolver, so chat sends only route here when
 // `codex` binary is on PATH (or CODEX_BIN env override is set).
 registerRuntime(codexRuntime);
+// Antigravity Runtime (ACP over user-installed `agy`).
+registerRuntime(antigravityRuntime);
 
 // Harness Home A4: the descriptor catalog and packaged implementations must
 // stay atomic. A missing driver fails startup instead of leaving a selectable

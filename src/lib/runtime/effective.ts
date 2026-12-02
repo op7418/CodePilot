@@ -34,20 +34,12 @@ import { resolveLegacyRuntimeForDisplay } from "./legacy";
 // Runtime joins as a peer of Claude Code and CodePilot Runtime; Settings →
 // Runtime now offers it as a global default and the chat header badge can
 // surface "Codex Runtime" directly.
-export type AgentRuntime = "claude-code-sdk" | "native" | "codex_runtime";
+export type AgentRuntime = "claude-code-sdk" | "native" | "codex_runtime" | "antigravity_runtime";
 
-/** Engine label used in user-facing strings. Settings page maps it to
- *  zh/en + an optional fallback annotation; just produces the canonical
- *  spelling here.
- *
- *  Phase 6 UI收口 P1 fix-up (2026-05-14) — short names. "AI SDK" is an
- *  internal implementation detail (users don't pick "an SDK"); the
- *  product label is "CodePilot". Similarly "Codex Runtime" drops the
- *  redundant suffix to match the engine picker / composer / detail
- *  card heading. Three engines, three short names. */
-export function runtimeDisplayLabel(runtime: AgentRuntime): "Claude Code" | "CodePilot" | "Codex" {
+export function runtimeDisplayLabel(runtime: AgentRuntime): "Claude Code" | "CodePilot" | "Codex" | "Antigravity" {
   if (runtime === "claude-code-sdk") return "Claude Code";
   if (runtime === "codex_runtime") return "Codex";
+  if (runtime === "antigravity_runtime") return "Antigravity";
   return "CodePilot";
 }
 
@@ -107,6 +99,7 @@ export function computeEffectiveRuntime(
   // available — install codex CLI" error rather than silently
   // routing GPT-5.5 through Claude Code SDK (Round 5 fail-closed).
   if (storedAgentRuntime === "codex_runtime") return "codex_runtime";
+  if (storedAgentRuntime === "antigravity_runtime") return "antigravity_runtime";
 
   // cli_enabled=false is the highest-priority override for the two
   // legacy engines. Even if the user's stored preference is Claude

@@ -51,14 +51,18 @@ CodePilot 有三条 chat 运行路径：**Claude Code Runtime**（SDK 子进程�
 
 ### 2.2 Compat tier × runtime 必须命中表
 
-| `ProviderRuntimeCompat` | runtime=`claude_code` 时该出现？ | runtime=`codepilot_runtime` 时该出现？ |
-|---|---|---|
-| `claude_code_ready` (Anthropic / Bedrock / Vertex) | ✅ 必须 | ✅ 必须（`@ai-sdk/anthropic` 也能直调） |
-| `claude_code_verified` (GLM / Kimi / Volcengine 等已实测 Code Plan) | ✅ 必须 | ❌ 整组 drop（多数 sdkProxyOnly） |
-| `claude_code_experimental` (anthropic-thirdparty wildcard) | ✅ 必须 | ❌ 整组 drop |
-| `codepilot_only` (OpenRouter / OpenAI-compat / Google chat) | ❌ 整组 drop | ✅ 必须 |
-| `media_only` | ❌ 整组 drop | ❌ 整组 drop（不进 chat picker） |
-| `unknown` (custom URL 没匹配预设) | ✅ 必须（双向兼容，UI 标"需验证"） | ✅ 必须 |
+| `ProviderRuntimeCompat` | `claude_code` | `codepilot_runtime` | `codex_runtime` | `antigravity_runtime` |
+|---|---|---|---|---|
+| `claude_code_ready` (Anthropic / Bedrock / Vertex) | ✅ 必须 | ✅ 必须（`@ai-sdk/anthropic` 也能直调） | ✅ 经 proxy | ❌ 整组 drop（U1：不接入第三方） |
+| `claude_code_verified` (GLM / Kimi / Volcengine 等已实测 Code Plan) | ✅ 必须 | ✅ 经 compat adapter | ✅ 经 proxy | ❌ 整组 drop |
+| `claude_code_experimental` (anthropic-thirdparty wildcard) | ✅ 必须 | ✅ 经 compat adapter | ✅ 经 proxy | ❌ 整组 drop |
+| `openrouter_anthropic_skin` | ✅ 必须 | ❌ 整组 drop（需 `/v1`） | ✅ 经 proxy | ❌ 整组 drop |
+| `codepilot_only` (OpenRouter `/v1` / OpenAI-compat / xAI) | ❌ 整组 drop | ✅ 必须 | ✅ 经 proxy | ❌ 整组 drop |
+| `native_only` (Google AI Studio text) | ❌ 整组 drop | ✅ 必须 | ❌ 整组 drop | ❌ 整组 drop |
+| `codex_account` (Codex 账号原生模型) | ❌ 整组 drop | ❌ 整组 drop | ✅ 必须 | ❌ 整组 drop |
+| `antigravity_account` (Antigravity 账号 Gemini 模型) | ❌ 整组 drop | ❌ 整组 drop | ❌ 整组 drop | ✅ 必须（仅 `gemini-*`） |
+| `media_only` | ❌ 整组 drop | ❌ 整组 drop | ❌ 整组 drop | ❌ 整组 drop |
+| `unknown` (custom URL 没匹配预设) | ✅ 必须（UI 标"需验证"） | ✅ 必须 | ❌ 整组 drop | ❌ 整组 drop |
 
 **不变量**：`getProviderCompat()` 对 `protocol='anthropic'` 的 preset 必须按 `meta.claudeCodeVerified` 拆成 verified / experimental；`getModelCompat()` 的模型级标记必须与上表一致：`claude_code_ready` 同时标 `claude_code_compatible` 与 `codepilot_runtime_compatible`，`verified` / `experimental` 只标 `claude_code_compatible`，`codepilot_only` 只标 `codepilot_runtime_compatible`。
 

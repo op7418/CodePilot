@@ -29,10 +29,16 @@ import {
   capabilityMatrixForRuntimeProvider,
   flattenMatrix,
 } from '@/lib/harness/capability-matrix';
-import { HARNESS_CAPABILITIES, getCapability } from '@/lib/harness/capability-contract';
+import { HARNESS_CAPABILITIES, getCapability, getCapabilityExposure } from '@/lib/harness/capability-contract';
 import { getCapabilityNote } from '@/lib/harness/capability-display-text';
+import {
+  getProjectingRuntimeRegistrations,
+  runtimeProjectsCodePilotCapabilities,
+} from '@/lib/runtime/runtime-catalog';
+import { RUNTIME_IDS } from '@/lib/runtime/runtime-id';
 
-const RUNTIMES = ['claude_code', 'codepilot_runtime', 'codex_runtime'] as const;
+const RUNTIMES = RUNTIME_IDS;
+const PROJECTING_RUNTIMES = getProjectingRuntimeRegistrations().map((r) => r.id);
 
 describe('Capability matrix — derivation contract', () => {
   it('emits exactly one cell per Runtime × Capability', () => {
@@ -129,13 +135,7 @@ describe('Capability matrix — per-runtime exposure derivation (round 7)', () =
     for (const cell of flattenMatrix()) {
       const cap = getCapability(cell.capabilityId);
       assert.ok(cap);
-      const exposureKey =
-        cell.runtimeId === 'claude_code'
-          ? 'claudecode_sdk'
-          : cell.runtimeId === 'codepilot_runtime'
-            ? 'native'
-            : 'codex_proxy';
-      const exposureKind = cap!.exposure[exposureKey].kind;
+      const exposureKind = getCapabilityExposure(cap!, cell.runtimeId).kind;
       const key = `${cell.runtimeId}/${cell.capabilityId}`;
       if (exposureKind === 'unsupported') {
         if (MATRIX_LAYER_PROMOTIONS.has(key)) {
@@ -263,8 +263,8 @@ describe('Capability matrix — per-runtime exposure derivation (round 7)', () =
 });
 
 describe('Capability matrix — live capability invariants', () => {
-  it('widget is executable on all three runtimes (all live + exposed)', () => {
-    for (const runtime of RUNTIMES) {
+  it('widget is executable on every projecting runtime (all live + exposed)', () => {
+    for (const runtime of PROJECTING_RUNTIMES) {
       const cells = capabilityMatrixForRuntime(runtime);
       const widget = cells.find((c) => c.capabilityId === 'widget');
       assert.ok(widget);
@@ -276,23 +276,33 @@ describe('Capability matrix — live capability invariants', () => {
     }
   });
 
-  it('every live + cross-runtime-supported capability is executable on every runtime', () => {
+  it('every live + cross-runtime-supported capability is executable on every projecting runtime', () => {
     const live = HARNESS_CAPABILITIES.filter((c) => c.status === 'live');
     for (const cap of live) {
-      const allExecutable =
-        cap.exposure.claudecode_sdk.kind !== 'unsupported' &&
-        cap.exposure.native.kind !== 'unsupported' &&
-        cap.exposure.codex_proxy.kind !== 'unsupported';
+      const allExecutable = PROJECTING_RUNTIMES.every(
+        (runtime) => getCapabilityExposure(cap, runtime).kind !== 'unsupported',
+      );
       if (!allExecutable) continue;
-      for (const runtime of RUNTIMES) {
+      for (const runtime of PROJECTING_RUNTIMES) {
         const cells = capabilityMatrixForRuntime(runtime);
         const cell = cells.find((c) => c.capabilityId === cap.id);
         assert.ok(cell);
         assert.equal(
           cell!.status,
           'executable',
-          `${cap.id} is live + all-runtime-supported but matrix marks it ${cell!.status} on ${runtime}`,
+          `${cap.id} is live + all-projecting-runtime-supported but matrix marks it ${cell!.status} on ${runtime}`,
         );
+      }
+    }
+  });
+
+  it('marks every capability unavailable on non-projecting runtimes', () => {
+    const nonProjecting = RUNTIMES.filter((r) => !runtimeProjectsCodePilotCapabilities(r));
+    assert.ok(nonProjecting.includes('antigravity_runtime'));
+    for (const runtime of nonProjecting) {
+      for (const cell of capabilityMatrixForRuntime(runtime)) {
+        assert.equal(cell.status, 'unavailable', `${runtime}/${cell.capabilityId} must be unavailable`);
+        assert.deepEqual(cell.toolNames, []);
       }
     }
   });

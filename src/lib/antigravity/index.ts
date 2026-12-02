@@ -57,4 +57,21 @@ export {
   type ReadCodePilotVersionOptions,
 } from './process-manager';
 
+export {
+  ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+  buildAntigravityProviderModelGroup,
+  extractAntigravityModelsFromConfigOptions,
+  extractAntigravityModelsFromSessionOpen,
+  getAntigravityThoughtLevelsForModel,
+  invalidateAntigravityModelsCache,
+  isAllowedAntigravityModelId,
+  listAntigravityModels,
+  parseAntigravityModelsOutput,
+  recordAntigravitySessionConfigOptions,
+  type AntigravityDiscoveredModel,
+  type AntigravityModelFetchOptions,
+} from './models';
+
+export { antigravityRuntime } from './runtime';
+
 export * from './types';

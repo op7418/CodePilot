@@ -1,0 +1,517 @@
+/**
+ * Phase 2 unit & contract tests for Antigravity Runtime registration,
+ * `antigravity_account` virtual provider isolation (U1), Gemini-only model
+ * filtering (U2), `thought_level` extraction from `configOptions`, fail-closed
+ * runtime resolution, and zero-projection capability/extension matrices.
+ *
+ * Runs completely offline without credentials or spawning real `agy`.
+ */
+
+import '../db-isolation.setup';
+
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { NextRequest } from 'next/server';
+import { GET as getProviderModelsRoute } from '@/app/api/providers/models/route';
+import {
+  buildRuntimeSwitchMarker,
+  parseRuntimeSwitchMarker,
+} from '@/components/chat/RuntimeSwitchMarker';
+import {
+  BUILTIN_RUNTIME_REGISTRATIONS,
+  getRuntimeNoProjectionReason,
+  requireRuntimeRegistration,
+  runtimeProjectsCodePilotCapabilities,
+} from '@/lib/runtime/runtime-catalog';
+import { RUNTIME_IDS, isRuntimeId } from '@/lib/runtime/runtime-id';
+import { getRuntime, predictNativeRuntime, resolveRuntime } from '@/lib/runtime';
+import { resolveRuntimeForSession } from '@/lib/chat-runtime';
+import { agentRuntimeToChatRuntime } from '@/lib/chat-runtime-shared';
+import { runtimeDisplayLabelKey } from '@/lib/runtime/runtime-display';
+import { getRuntimeContinuationPolicy, routeChangeMode } from '@/lib/runtime/continuation-policy';
+import { validateRuntimeRoute } from '@/lib/runtime/route-validation';
+import { getModelCompat } from '@/lib/runtime-compat';
+import {
+  ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+  __setAntigravityModelsFetcherForTest,
+  buildAntigravityProviderModelGroup,
+  extractAntigravityModelsFromConfigOptions,
+  extractAntigravityModelsFromSessionOpen,
+  getAntigravityThoughtLevelsForModel,
+  invalidateAntigravityModelsCache,
+  isAllowedAntigravityModelId,
+  parseAntigravityModelsOutput,
+  recordAntigravitySessionConfigOptions,
+} from '@/lib/antigravity/models';
+import type { AcpConfigOption, AcpSessionOpenResult } from '@/lib/antigravity/types';
+import { capabilityMatrixForRuntime } from '@/lib/harness/capability-matrix';
+import { compileContext } from '@/lib/harness/context-compiler';
+import {
+  deriveBuiltinMcpMatrix,
+  deriveCliToolMatrix,
+  deriveUserMcpMatrix,
+  deriveSkillMatrix,
+} from '@/lib/extension-injection-matrix';
+import { BUILTIN_MCP_CATALOG } from '@/lib/builtin-mcp-catalog';
+import { createProvider, deleteProvider, getAllProviders, setSetting } from '@/lib/db';
+import type { ProviderRuntimeCompat } from '@/types';
+
+const FIXTURE_DIR = path.resolve(__dirname, '../fixtures/antigravity-acp');
+
+function readHandshakeSessionOpen(): AcpSessionOpenResult {
+  const lines = fs
+    .readFileSync(path.join(FIXTURE_DIR, 'handshake.ndjson'), 'utf8')
+    .trim()
+    .split(/\r?\n/);
+  const row = lines
+    .map((l) => JSON.parse(l) as { dir: string; frame: { id?: number; result?: AcpSessionOpenResult } })
+    .find((r) => r.dir === 'agent->client' && r.frame.id === 2);
+  assert.ok(row?.frame.result, 'handshake.ndjson must contain session/new result');
+  return row.frame.result;
+}
+
+function readCarbonConfigUpdate(): AcpConfigOption[] {
+  const lines = fs
+    .readFileSync(path.join(FIXTURE_DIR, 'config-options-and-mode.ndjson'), 'utf8')
+    .trim()
+    .split(/\r?\n/);
+  const updates = lines
+    .map((l) => JSON.parse(l) as {
+      dir: string;
+      frame: { method?: string; params?: { update?: { sessionUpdate?: string; configOptions?: AcpConfigOption[] } } };
+    })
+    .filter(
+      (r) =>
+        r.dir === 'agent->client'
+        && r.frame.method === 'session/update'
+        && r.frame.params?.update?.sessionUpdate === 'config_option_update',
+    )
+    .map((r) => r.frame.params!.update!.configOptions!);
+  const carbonUpdate = updates.find(
+    (opts) => opts.find((o) => o.id === 'model')?.currentValue === 'gemini-4-carbon',
+  );
+  assert.ok(carbonUpdate, 'config-options-and-mode.ndjson must contain gemini-4-carbon config_option_update');
+  return carbonUpdate;
+}
+
+describe('Phase 2 — Antigravity Runtime registration and fail-closed resolution', () => {
+  let savedDisabled: string | undefined;
+
+  beforeEach(() => {
+    savedDisabled = process.env.ANTIGRAVITY_DISABLED;
+    process.env.ANTIGRAVITY_DISABLED = '1';
+    invalidateAntigravityModelsCache();
+    __setAntigravityModelsFetcherForTest(null);
+  });
+
+  afterEach(() => {
+    invalidateAntigravityModelsCache();
+    __setAntigravityModelsFetcherForTest(null);
+    setSetting('agent_runtime', 'auto');
+    for (const p of getAllProviders()) deleteProvider(p.id);
+    if (savedDisabled === undefined) delete process.env.ANTIGRAVITY_DISABLED;
+    else process.env.ANTIGRAVITY_DISABLED = savedDisabled;
+  });
+
+  it('registers antigravity_runtime in catalog, RUNTIME_IDS, driver registry, and display helpers', () => {
+    assert.ok(RUNTIME_IDS.includes('antigravity_runtime'));
+    assert.equal(isRuntimeId('antigravity_runtime'), true);
+
+    const reg = requireRuntimeRegistration('antigravity_runtime');
+    assert.equal(reg.driverId, 'antigravity_runtime');
+    assert.equal(reg.exposureKey, 'antigravity_acp');
+    assert.equal(reg.icon, 'antigravity');
+    assert.deepEqual(reg.projectionModes, []);
+    assert.equal(runtimeProjectsCodePilotCapabilities('antigravity_runtime'), false);
+    assert.ok(getRuntimeNoProjectionReason('antigravity_runtime')?.zh);
+    assert.ok(getRuntimeNoProjectionReason('antigravity_runtime')?.en);
+
+    assert.ok(BUILTIN_RUNTIME_REGISTRATIONS.some((r) => r.id === 'antigravity_runtime'));
+    assert.ok(getRuntime('antigravity_runtime'));
+    assert.equal(resolveRuntimeForSession({ runtime_pin: 'antigravity_runtime' }), 'antigravity_runtime');
+    assert.equal(agentRuntimeToChatRuntime('antigravity_runtime'), 'antigravity_runtime');
+    assert.equal(runtimeDisplayLabelKey('antigravity_runtime'), 'runtimeSelector.antigravityRuntime');
+    assert.equal(predictNativeRuntime('antigravity_account'), false);
+  });
+
+  it('fails closed without falling back when a session requests antigravity_runtime and agy is unavailable', () => {
+    process.env.ANTIGRAVITY_DISABLED = '1';
+    assert.throws(
+      () => resolveRuntime('antigravity_runtime'),
+      /Antigravity Runtime is selected.*agy/i,
+    );
+    assert.throws(
+      () => resolveRuntime(undefined, 'antigravity_account'),
+      /Antigravity Runtime is selected.*agy/i,
+    );
+  });
+
+  it('declares in_session model change and unsupported provider/context import in continuation policy', () => {
+    const policy = getRuntimeContinuationPolicy('antigravity_runtime');
+    assert.equal(policy.modelChange, 'in_session');
+    assert.equal(policy.providerInstanceChange, 'unsupported');
+    assert.equal(policy.contextImport, 'unsupported');
+    assert.equal(
+      routeChangeMode(
+        { runtimeId: 'antigravity_runtime', providerId: 'antigravity_account', modelId: 'gemini-4-neon' },
+        { runtimeId: 'antigravity_runtime', providerId: 'antigravity_account', modelId: 'gemini-4-carbon' },
+      ),
+      'in_session',
+    );
+  });
+});
+
+describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOptions thought_level', () => {
+  beforeEach(() => {
+    invalidateAntigravityModelsCache();
+    __setAntigravityModelsFetcherForTest(null);
+  });
+
+  afterEach(() => {
+    invalidateAntigravityModelsCache();
+    __setAntigravityModelsFetcherForTest(null);
+    for (const p of getAllProviders()) deleteProvider(p.id);
+  });
+
+  it('enforces U1 bidirectional isolation in runtime-compat matrix', () => {
+    const agyCompat = getModelCompat({
+      modelId: 'gemini-4-neon',
+      providerCompat: 'antigravity_account',
+    });
+    assert.deepEqual(agyCompat.supportedRuntimes, ['antigravity_runtime']);
+    assert.ok(agyCompat.unsupportedReasonByRuntime?.claude_code);
+    assert.ok(agyCompat.unsupportedReasonByRuntime?.codepilot_runtime);
+    assert.ok(agyCompat.unsupportedReasonByRuntime?.codex_runtime);
+
+    const otherTiers: ProviderRuntimeCompat[] = [
+      'claude_code_ready',
+      'claude_code_verified',
+      'claude_code_experimental',
+      'openrouter_anthropic_skin',
+      'codepilot_only',
+      'native_only',
+      'codex_account',
+      'unknown',
+    ];
+    for (const tier of otherTiers) {
+      const compat = getModelCompat({ modelId: 'gpt-5', providerCompat: tier });
+      assert.equal(
+        compat.supportedRuntimes?.includes('antigravity_runtime'),
+        false,
+        `tier "${tier}" must NEVER enter antigravity_runtime`,
+      );
+      assert.ok(
+        compat.unsupportedReasonByRuntime?.antigravity_runtime,
+        `tier "${tier}" must include an antigravity_runtime unsupported reason`,
+      );
+    }
+  });
+
+  it('parses cli-models.tsv fixture and drops all non-gemini models (U2)', () => {
+    const tsv = fs.readFileSync(path.join(FIXTURE_DIR, 'cli-models.tsv'), 'utf8');
+    const parsed = parseAntigravityModelsOutput(tsv);
+    assert.equal(parsed.length, 14);
+    assert.ok(parsed.every((m) => m.modelId.startsWith('gemini-')));
+    assert.ok(parsed.some((m) => m.modelId === 'gemini-4-neon-high'));
+    assert.ok(parsed.some((m) => m.modelId === 'gemini-pro-orchestrator-neon'));
+    assert.ok(parsed.some((m) => m.modelId === 'gemini-pro-orchestrator'));
+    assert.ok(parsed.some((m) => m.modelId === 'gemini-pro-orchestrator-argon'));
+    assert.equal(parsed.some((m) => m.modelId.includes('claude')), false);
+    // Does NOT infer thought_level from model names in `agy models` output.
+    assert.ok(parsed.every((m) => m.supportedThoughtLevels === undefined));
+  });
+
+  it('filters Claude models out of handshake.ndjson session/new and binds thought_level strictly to active configOptions', () => {
+    const open = readHandshakeSessionOpen();
+    const models = extractAntigravityModelsFromSessionOpen(open);
+    const ids = models.map((m) => m.modelId);
+
+    assert.deepEqual(ids, [
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen',
+      'gemini-pro-orchestrator-neon',
+      'gemini-pro-orchestrator',
+      'gemini-pro-orchestrator-argon',
+    ]);
+    assert.equal(ids.includes('claude-opus-5-5'), false);
+    assert.equal(ids.includes('claude-sonnet-5-5'), false);
+
+    // Current model (`gemini-4-neon`) carries exact `thought_level` options from configOptions.
+    const neon = models.find((m) => m.modelId === 'gemini-4-neon');
+    assert.deepEqual(neon?.supportedThoughtLevels, ['low', 'medium', 'high', 'xhigh']);
+    // Non-current model (`gemini-4-carbon`) must NOT guess thought_level before configOptions reflects it.
+    const carbonBeforeSwitch = models.find((m) => m.modelId === 'gemini-4-carbon');
+    assert.equal(carbonBeforeSwitch?.supportedThoughtLevels, undefined);
+
+    // After switching to `gemini-4-carbon` in config-options-and-mode.ndjson, thought_level narrows to 3 values.
+    const carbonConfig = readCarbonConfigUpdate();
+    const carbonThought = getAntigravityThoughtLevelsForModel(carbonConfig, 'gemini-4-carbon');
+    assert.deepEqual(carbonThought?.levels, ['low', 'medium', 'high']);
+    assert.equal(getAntigravityThoughtLevelsForModel(carbonConfig, 'gemini-4-neon'), null);
+    assert.equal(extractAntigravityModelsFromConfigOptions(carbonConfig).some((m) => m.modelId.includes('claude')), false);
+  });
+
+  it('rejects manual Claude model IDs and cross-runtime/provider routes in server-side validateRuntimeRoute', async () => {
+    assert.equal(isAllowedAntigravityModelId('gemini-4-neon-high'), true);
+    assert.equal(isAllowedAntigravityModelId('claude-opus-5-5'), false);
+    assert.equal(isAllowedAntigravityModelId('claude-sonnet-5-5-high'), false);
+
+    const open = readHandshakeSessionOpen();
+    recordAntigravitySessionConfigOptions(open.configOptions);
+
+    // Valid Gemini model from session configOptions passes.
+    const ok = await validateRuntimeRoute({
+      runtimeId: 'antigravity_runtime',
+      providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+      modelId: 'gemini-4-neon',
+    });
+    assert.equal(ok.ok, true);
+
+    // Manual Claude model IDs fail closed even when passed directly to route validation.
+    for (const claudeId of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5-high']) {
+      const denied = await validateRuntimeRoute(
+        {
+          runtimeId: 'antigravity_runtime',
+          providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+          modelId: claudeId,
+        },
+        undefined,
+        // Even a compromised fetcher that includes Claude cannot bypass the U2 prefix gate.
+        async () => ({
+          provider_id: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+          provider_name: 'Antigravity',
+          provider_type: 'antigravity',
+          preset_key: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+          protocol: 'antigravity',
+          compat: 'antigravity_account',
+          models: [{ value: claudeId, label: claudeId }],
+        }),
+      );
+      assert.deepEqual(denied, { ok: false, code: 'INVALID_ROUTE_MODEL' });
+    }
+
+    // antigravity_account cannot enter other runtimes.
+    for (const otherRuntime of ['claude_code', 'codepilot_runtime', 'codex_runtime'] as const) {
+      const res = await validateRuntimeRoute({
+        runtimeId: otherRuntime,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        modelId: 'gemini-4-neon',
+      });
+      assert.deepEqual(res, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
+    }
+
+    // Other DB providers cannot enter antigravity_runtime.
+    const dbProvider = createProvider({
+      name: 'DeepSeek',
+      provider_type: 'anthropic',
+      protocol: 'anthropic',
+      preset_key: 'deepseek',
+      base_url: 'https://api.deepseek.com/anthropic',
+      api_key: 'sk-test-never-sent',
+    });
+    const thirdPartyIntoAgy = await validateRuntimeRoute({
+      runtimeId: 'antigravity_runtime',
+      providerId: dbProvider.id,
+      modelId: 'deepseek-chat',
+    });
+    assert.deepEqual(thirdPartyIntoAgy, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
+
+    const group = await buildAntigravityProviderModelGroup({ cacheOnly: true });
+    assert.ok(group);
+    assert.equal(group.provider_id, ANTIGRAVITY_ACCOUNT_PROVIDER_ID);
+    assert.equal(group.compat, 'antigravity_account');
+    assert.equal(group.models.some((m) => m.value.includes('claude')), false);
+    const neonOption = group.models.find((m) => m.value === 'gemini-4-neon');
+    assert.deepEqual(neonOption?.capabilities?.supportedEffortLevels, ['low', 'medium', 'high', 'xhigh']);
+  });
+});
+
+describe('Phase 2 — Zero-projection capability, compiler, and extension matrices for Antigravity', () => {
+  it('marks all CodePilot built-in capabilities unavailable with fixed reason and projects 0 prompts/tools', () => {
+    const cells = capabilityMatrixForRuntime('antigravity_runtime');
+    assert.ok(cells.length > 0);
+    const fixedReason = getRuntimeNoProjectionReason('antigravity_runtime');
+    assert.ok(fixedReason);
+
+    for (const cell of cells) {
+      assert.equal(cell.status, 'unavailable', `${cell.capabilityId} must be unavailable on antigravity_runtime`);
+      assert.deepEqual(cell.toolNames, []);
+      assert.equal(cell.statusLine, fixedReason.zh);
+      assert.ok(cell.suggestedRuntime, `${cell.capabilityId} should suggest an alternative runtime`);
+    }
+
+    const compiled = compileContext({
+      sessionId: 'agy-zero-proj',
+      workingDirectory: '/tmp/agy-zero-proj',
+      runtimeId: 'antigravity_runtime',
+      providerId: 'antigravity_account',
+      model: 'gemini-4-neon',
+      userPrompt: 'hello',
+      enabledCapabilities: null,
+      assistantMemory: {
+        recentEntries: [{ path: '2026-12-02.md', content: 'secret memory' }],
+      },
+      tokenBudget: { systemPromptMax: 100_000, contextMax: 200_000 },
+    });
+    assert.equal(compiled.systemPromptText, '');
+    assert.equal(compiled.capabilityFragments.length, 0);
+    assert.equal(compiled.artifactContracts.length, 0);
+    assert.equal(compiled.toolDescriptors.length, 0);
+    assert.equal(compiled.memoryFragments.length, 0);
+  });
+
+  it('derives not_injected for Antigravity across external MCP, built-in MCP, skills, and CLI tools', () => {
+    const fixedReason = getRuntimeNoProjectionReason('antigravity_runtime');
+    assert.ok(fixedReason);
+
+    const extMcp = deriveUserMcpMatrix({
+      name: 'demo-mcp',
+      source: 'global',
+      enabled: true,
+      activeServerNames: new Set(['demo-mcp']),
+    });
+    assert.equal(extMcp.antigravity_runtime.state, 'not_injected');
+    assert.equal(extMcp.antigravity_runtime.reasonZh, fixedReason.zh);
+
+    const builtinMcp = deriveBuiltinMcpMatrix(BUILTIN_MCP_CATALOG[0]);
+    assert.equal(builtinMcp.antigravity_runtime.state, 'not_injected');
+    assert.equal(builtinMcp.antigravity_runtime.reasonZh, fixedReason.zh);
+
+    const skill = deriveSkillMatrix({
+      name: 'demo-skill',
+      filePath: '/tmp/demo/SKILL.md',
+      source: 'global',
+      enabled: true,
+    });
+    assert.equal(skill.antigravity_runtime.state, 'not_injected');
+    assert.equal(skill.antigravity_runtime.reasonZh, fixedReason.zh);
+
+    const cli = deriveCliToolMatrix({ id: 'rg', enabled: true });
+    assert.equal(cli.antigravity_runtime.state, 'not_injected');
+    assert.equal(cli.antigravity_runtime.reasonZh, fixedReason.zh);
+  });
+
+  it('parses and formats RuntimeSwitchMarker for antigravity_runtime', () => {
+    const marker = buildRuntimeSwitchMarker({
+      from: 'claude_code',
+      to: 'antigravity_runtime',
+    });
+    assert.deepEqual(parseRuntimeSwitchMarker(marker), {
+      from: 'claude_code',
+      to: 'antigravity_runtime',
+    });
+  });
+});
+
+describe('Phase 2 — /api/providers/models route enforces U1/U2 and cache-only full catalog', () => {
+  beforeEach(() => {
+    invalidateAntigravityModelsCache();
+    __setAntigravityModelsFetcherForTest(null);
+  });
+
+  afterEach(() => {
+    invalidateAntigravityModelsCache();
+    __setAntigravityModelsFetcherForTest(null);
+    for (const p of getAllProviders()) deleteProvider(p.id);
+  });
+
+  it('serves only Gemini-only antigravity_account for ?runtime=antigravity_runtime and isolates it from other runtimes', async () => {
+    createProvider({
+      name: 'DeepSeek',
+      provider_type: 'anthropic',
+      protocol: 'anthropic',
+      preset_key: 'deepseek',
+      base_url: 'https://api.deepseek.com/anthropic',
+      api_key: 'sk-test-never-sent',
+    });
+
+    const tsv = fs.readFileSync(path.join(FIXTURE_DIR, 'cli-models.tsv'), 'utf8');
+    let cliCalls = 0;
+    __setAntigravityModelsFetcherForTest(async () => {
+      cliCalls += 1;
+      return parseAntigravityModelsOutput(tsv);
+    });
+
+    // Passive full catalog must stay cache-only and never spawn `agy models`.
+    const coldRes = await getProviderModelsRoute(
+      new NextRequest('http://localhost/api/providers/models'),
+    );
+    assert.equal(coldRes.status, 200);
+    const coldBody = (await coldRes.json()) as {
+      groups: Array<{ provider_id: string; models: Array<{ value: string }> }>;
+    };
+    assert.equal(cliCalls, 0);
+    assert.equal(
+      coldBody.groups.some((g) => g.provider_id === ANTIGRAVITY_ACCOUNT_PROVIDER_ID),
+      false,
+    );
+
+    // Explicit `?runtime=antigravity_runtime` runs the bounded fetcher and drops every non-Antigravity provider.
+    const agyRes = await getProviderModelsRoute(
+      new NextRequest('http://localhost/api/providers/models?runtime=antigravity_runtime'),
+    );
+    assert.equal(agyRes.status, 200);
+    const agyBody = (await agyRes.json()) as {
+      runtime_applied?: string;
+      groups: Array<{
+        provider_id: string;
+        compat?: string;
+        models: Array<{
+          value: string;
+          supportedRuntimes?: string[];
+          unsupportedReasonByRuntime?: Record<string, string>;
+        }>;
+      }>;
+    };
+    assert.equal(cliCalls, 1);
+    assert.equal(agyBody.runtime_applied, 'antigravity_runtime');
+    assert.deepEqual(
+      agyBody.groups.map((g) => g.provider_id),
+      [ANTIGRAVITY_ACCOUNT_PROVIDER_ID],
+    );
+    const agyModels = agyBody.groups[0].models;
+    assert.equal(agyModels.length, 14);
+    assert.ok(agyModels.every((m) => m.value.startsWith('gemini-')));
+    assert.equal(agyModels.some((m) => m.value.includes('claude')), false);
+    assert.ok(agyModels.every((m) => m.supportedRuntimes?.length === 1 && m.supportedRuntimes[0] === 'antigravity_runtime'));
+
+    // Warm full catalog now surfaces antigravity_account from cache with explicit cross-runtime exclusions.
+    const warmRes = await getProviderModelsRoute(
+      new NextRequest('http://localhost/api/providers/models'),
+    );
+    const warmBody = (await warmRes.json()) as {
+      groups: Array<{
+        provider_id: string;
+        models: Array<{
+          value: string;
+          supportedRuntimes?: string[];
+          unsupportedReasonByRuntime?: Record<string, string>;
+        }>;
+      }>;
+    };
+    assert.equal(cliCalls, 1, 'warm full catalog must not re-invoke fetcher');
+    const warmAgy = warmBody.groups.find((g) => g.provider_id === ANTIGRAVITY_ACCOUNT_PROVIDER_ID);
+    assert.ok(warmAgy);
+    assert.ok(warmAgy.models[0].unsupportedReasonByRuntime?.claude_code);
+    assert.ok(warmAgy.models[0].unsupportedReasonByRuntime?.codepilot_runtime);
+    assert.ok(warmAgy.models[0].unsupportedReasonByRuntime?.codex_runtime);
+
+    // Other explicit runtimes must never receive antigravity_account.
+    for (const rt of ['claude_code', 'codepilot_runtime', 'codex_runtime'] as const) {
+      const otherRes = await getProviderModelsRoute(
+        new NextRequest(`http://localhost/api/providers/models?runtime=${rt}`),
+      );
+      const otherBody = (await otherRes.json()) as {
+        groups: Array<{ provider_id: string }>;
+      };
+      assert.equal(
+        otherBody.groups.some((g) => g.provider_id === ANTIGRAVITY_ACCOUNT_PROVIDER_ID),
+        false,
+        `${rt} must never surface antigravity_account`,
+      );
+    }
+  });
+});

@@ -66,6 +66,8 @@
 - `agy acp` 是 ACP v1 stdio 服务，`agentInfo.name` 为 `Antigravity ACP Server`。能力：`loadSession`、会话 `resume / close / load / list / additionalDirectories`、图片输入、内嵌资源；不支持音频。`authMethods`：`oauth-personal`、`oauth-business`、`gemini-api-key`、`agent-platform`。
 - `initialize` 返回 `_meta.antigravity.systemPrompt.append: true`。没有核实它是否属于条款里的「supported prompt extensions」。
 - `session/new` 返回 20 个带档位后缀的模型 ID（Gemini 4 Neon / Carbon / Hydrogen、三个 Orchestrator、Claude Opus 5.5、Claude Sonnet 5.5），以及 `model` / `thought_level` / `mode` 三个 `configOptions`。`thought_level` 为 low / medium / high / xhigh，可选项随模型变化。客户端自报 `codepilot` 时也返回了两个 Claude 模型；未实测选中后 turn 能否执行。
+- `agy models` 在管道输出（非 TTY）时向 stdout 输出纯 TSV（`<modelId>\t<Display Name>`，与 `session/new` 的 `models.availableModels` 20 项一致），加载提示走 stderr，不创建会话；样本见 `docs/research/antigravity-acp-poc/fixtures/cli-models.tsv`。
+- 只调用 `initialize` + `session/new`（不发任何 `session/prompt`）**仍会在 `agy conversations list` 中留下会话记录**（2026-12-02 实测确认，测试会话已用 `agy conversations clean` 删除）；因此禁止为了获取模型列表而建空会话。
 - 模式四个：`default`（编辑和命令前询问）、`accept-edits`、`auto`（安全命令自动批准，不可逆操作询问）、`plan`。未实测 `plan` 是否只读。
 - 权限走 `session/request_permission`，选项只有 `allow_once` 和 `reject_once`。工作区内读文件不请求权限。拒绝后该 turn 直接以 `end_turn` 结束，没有后续模型文本。
 - 取消用 `session/cancel` 通知，`session/prompt` 返回 `stopReason: "cancelled"`；挂起的权限请求不需要回应。

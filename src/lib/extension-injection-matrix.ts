@@ -31,8 +31,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RUNTIME_IDS, type RuntimeId } from '@/lib/runtime/runtime-id';
-import { requireRuntimeRegistration } from '@/lib/runtime/runtime-catalog';
-import { HARNESS_CAPABILITIES, getCapability } from '@/lib/harness/capability-contract';
+import {
+  getRuntimeNoProjectionReason,
+  runtimeProjectsCodePilotCapabilities,
+} from '@/lib/runtime/runtime-catalog';
+import {
+  HARNESS_CAPABILITIES,
+  getCapability,
+  getCapabilityExposure,
+} from '@/lib/harness/capability-contract';
 import { BUILTIN_MCP_CATALOG, type BuiltInMcpEntry } from '@/lib/builtin-mcp-catalog';
 import {
   loadAllMcpServers,
@@ -121,6 +128,16 @@ export function deriveUserMcpMatrix(input: {
   const loadedByClaude = !isDisabled && claudeActiveNames.has(input.name);
   const loadedByCodex = !isDisabled && CODEX_INJECTS_USER_CLAUDE_MCP && nativeActiveNames.has(input.name);
 
+  const noProjectionCell = (runtime: RuntimeId): RuntimeInjectionCell => {
+    const reason = getRuntimeNoProjectionReason(runtime);
+    return {
+      runtime,
+      state: 'not_injected',
+      reasonZh: reason?.zh ?? '此运行时不注入 CodePilot 扩展',
+      reasonEn: reason?.en ?? 'This runtime does not project CodePilot extensions',
+    };
+  };
+
   return {
     claude_code: loadedByClaude
       ? {
@@ -171,12 +188,13 @@ export function deriveUserMcpMatrix(input: {
           reasonZh: 'Codex 运行时通过 MCP 配置注入',
           reasonEn: 'Injected into Codex Runtime via MCP config',
         }
-      : {
+        : {
           runtime: 'codex_runtime',
           state: 'not_injected',
           reasonZh: 'Codex 不读取 Claude 的 MCP 配置',
           reasonEn: 'Codex does not read Claude MCP config files',
         },
+    antigravity_runtime: noProjectionCell('antigravity_runtime'),
   };
 }
 
@@ -206,10 +224,8 @@ export function deriveBuiltinMcpMatrix(entry: BuiltInMcpEntry): RuntimeInjection
     cap.toolNames.some((toolName) => toolSet.has(toolName)),
   );
 
-  const isSupportedInContract = (runtimeId: RuntimeId): boolean => {
-    const expKey = requireRuntimeRegistration(runtimeId).exposureKey;
-    return matchedCaps.some((cap) => cap.exposure[expKey].kind !== 'unsupported');
-  };
+  const isSupportedInContract = (runtimeId: RuntimeId): boolean =>
+    matchedCaps.some((cap) => getCapabilityExposure(cap, runtimeId).kind !== 'unsupported');
 
   const claudeSupported = isSupportedInContract('claude_code');
   const nativeSupported = isSupportedInContract('codepilot_runtime');
@@ -217,6 +233,7 @@ export function deriveBuiltinMcpMatrix(entry: BuiltInMcpEntry): RuntimeInjection
     (server) => server.catalogName === entry.name,
   );
   const codexProxyOnly = !codexHttpMcpSupported && isSupportedInContract('codex_runtime');
+  const agyReason = getRuntimeNoProjectionReason('antigravity_runtime');
 
   return {
     claude_code: claudeSupported
@@ -265,6 +282,12 @@ export function deriveBuiltinMcpMatrix(entry: BuiltInMcpEntry): RuntimeInjection
             reasonZh: 'Codex 运行时未接入此内置能力',
             reasonEn: 'Not wired into Codex Runtime',
           },
+    antigravity_runtime: {
+      runtime: 'antigravity_runtime',
+      state: 'not_injected',
+      reasonZh: agyReason?.zh ?? 'Antigravity 运行时不注入 CodePilot 内置能力',
+      reasonEn: agyReason?.en ?? 'Antigravity Runtime does not project CodePilot built-in capabilities',
+    },
   };
 }
 
@@ -383,10 +406,17 @@ export function deriveSkillMatrix(input: {
           reasonEn: 'Codex only mirrors ~/.codex/skills and does not read this directory',
         };
 
+  const agyReason = getRuntimeNoProjectionReason('antigravity_runtime');
   return {
     claude_code: claudeCell,
     codepilot_runtime: codepilotCell,
     codex_runtime: codexCell,
+    antigravity_runtime: {
+      runtime: 'antigravity_runtime',
+      state: 'not_injected',
+      reasonZh: agyReason?.zh ?? 'Antigravity 运行时不注入 CodePilot 扩展；你在 agy 中配置的 skills 由 agy 自行加载',
+      reasonEn: agyReason?.en ?? 'Antigravity Runtime does not inject CodePilot skills; skills configured in agy load natively',
+    },
   };
 }
 
@@ -404,10 +434,18 @@ export function deriveCliToolMatrix(input: {
   );
 
   const makeCell = (runtime: RuntimeId): RuntimeInjectionCell => {
-    const expKey = requireRuntimeRegistration(runtime).exposureKey;
+    if (!runtimeProjectsCodePilotCapabilities(runtime)) {
+      const reason = getRuntimeNoProjectionReason(runtime);
+      return {
+        runtime,
+        state: 'not_injected',
+        reasonZh: reason?.zh ?? '此运行时不注入 CodePilot 内置能力',
+        reasonEn: reason?.en ?? 'This runtime does not project CodePilot built-in capabilities',
+      };
+    }
     const runtimeWired = runtime === 'codex_runtime'
       ? codexHasCliMcp
-      : Boolean(cliCap && cliCap.exposure[expKey].kind !== 'unsupported');
+      : Boolean(cliCap && getCapabilityExposure(cliCap, runtime).kind !== 'unsupported');
 
     if (!runtimeWired) {
       return {
@@ -437,6 +475,7 @@ export function deriveCliToolMatrix(input: {
     claude_code: makeCell('claude_code'),
     codepilot_runtime: makeCell('codepilot_runtime'),
     codex_runtime: makeCell('codex_runtime'),
+    antigravity_runtime: makeCell('antigravity_runtime'),
   };
 }
 

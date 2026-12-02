@@ -69,8 +69,26 @@ export function getAvailableRuntimes(): AgentRuntime[] {
  *      treatment instead.
  *   4. Auto: SDK if CLI binary exists, else native.
  */
-export function resolveRuntime(overrideId?: string, _providerId?: string): AgentRuntime {
+export function resolveRuntime(overrideId?: string, providerId?: string): AgentRuntime {
   const settingId = getSetting('agent_runtime');
+
+  // -1. Antigravity Runtime explicit — NEVER falls back to another runtime
+  //     when a session is pinned to Antigravity or targets `antigravity_account`.
+  const explicitAntigravity =
+    overrideId === 'antigravity_runtime'
+    || providerId === 'antigravity_account';
+  if (explicitAntigravity) {
+    const agy = getRuntime('antigravity_runtime');
+    if (agy?.isAvailable()) return agy;
+    throw new Error(
+      'Antigravity Runtime is selected for this session, but the `agy` CLI is not installed or unavailable. '
+      + 'Install and sign in to `agy` in your terminal, or start a new chat on another runtime.',
+    );
+  }
+  if ((!overrideId || overrideId === 'auto') && settingId === 'antigravity_runtime') {
+    const agy = getRuntime('antigravity_runtime');
+    if (agy?.isAvailable()) return agy;
+  }
 
   // 0. Codex Runtime explicit (override or stored setting) — beats cli_enabled.
   const wantsCodex =
@@ -165,12 +183,10 @@ export function resolveRuntime(overrideId?: string, _providerId?: string): Agent
  *   the OpenAI OAuth virtual-provider branch in ai-provider.ts).
  */
 export function predictNativeRuntime(providerId?: string): boolean {
-  // Phase 5 Phase 6 IA correction round 2 (2026-05-14) — codex_account
-  // provider routes to Codex Runtime, NOT native. Same for an explicit
-  // codex_runtime setting; cli_enabled=false doesn't downgrade Codex.
-  if (providerId === 'codex_account') return false;
+  // Harness-owned runtimes (Codex / Antigravity) never route through Native.
+  if (providerId === 'codex_account' || providerId === 'antigravity_account') return false;
   const settingId = getSetting('agent_runtime');
-  if (settingId === 'codex_runtime') return false;
+  if (settingId === 'codex_runtime' || settingId === 'antigravity_runtime') return false;
 
   // Phase 5b follow-up (2026-05-15) — openai-oauth was historically
   // pinned to native because Claude Code SDK can't speak OpenAI's

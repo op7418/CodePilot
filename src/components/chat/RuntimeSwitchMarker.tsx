@@ -25,6 +25,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import type { TranslationKey } from '@/i18n';
 import { CodePilotIcon } from '@/components/ui/semantic-icon';
 import type { ChatRuntime } from '@/lib/chat-runtime-shared';
+import { isRuntimeId } from '@/lib/runtime/runtime-id';
 import { runtimeDisplayLabelKey } from '@/lib/runtime/runtime-display';
 
 export const RUNTIME_SWITCH_MARKER_PREFIX = '[__RUNTIME_SWITCH__';
@@ -48,11 +49,8 @@ export function parseRuntimeSwitchMarker(content: string): RuntimeSwitchPayload 
   if (!toMatch) return null;
   const fromVal = fromMatch?.[1];
   const toVal = toMatch[1];
-  if (toVal !== 'claude_code' && toVal !== 'codepilot_runtime' && toVal !== 'codex_runtime') return null;
-  const from: ChatRuntime | '' =
-    fromVal === 'claude_code' || fromVal === 'codepilot_runtime' || fromVal === 'codex_runtime'
-      ? fromVal
-      : '';
+  if (!isRuntimeId(toVal)) return null;
+  const from: ChatRuntime | '' = fromVal && isRuntimeId(fromVal) ? fromVal : '';
   return { from, to: toVal };
 }
 

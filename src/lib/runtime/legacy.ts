@@ -24,10 +24,10 @@
 // holds 'native' / 'claude-code-sdk'. Codex was previously only reachable
 // via session-level `runtime_pin`; the three-engine picker in RuntimePanel
 // hangs off this expanded union.
-export type ConcreteRuntime = 'native' | 'claude-code-sdk' | 'codex_runtime';
+export type ConcreteRuntime = 'native' | 'claude-code-sdk' | 'codex_runtime' | 'antigravity_runtime';
 
 export function isConcreteRuntime(v: unknown): v is ConcreteRuntime {
-  return v === 'native' || v === 'claude-code-sdk' || v === 'codex_runtime';
+  return v === 'native' || v === 'claude-code-sdk' || v === 'codex_runtime' || v === 'antigravity_runtime';
 }
 
 /**

@@ -101,7 +101,7 @@ describe('Phase 1 — Assistant runtime boundary & heartbeat status reasons', ()
       api_key: 'sk-test-deepseek-never-sent',
     });
 
-    for (const globalRuntime of ['claude-code-sdk', 'native', 'codex_runtime'] as const) {
+    for (const globalRuntime of ['claude-code-sdk', 'native', 'codex_runtime', 'antigravity_runtime'] as const) {
       setSetting('agent_runtime', globalRuntime);
       for (const scene of ['user_onboarding', 'user_checkin', 'assistant_heartbeat'] as const) {
         const route = resolveAutomaticSessionRoute(scene);
@@ -145,6 +145,19 @@ describe('Phase 1 — Assistant runtime boundary & heartbeat status reasons', ()
     assert.throws(
       () => resolveAutomaticSessionRoute('user_onboarding', { providerId: 'codex_account', modelId: 'gpt-5' }),
       (err: unknown) => err instanceof AutomaticSessionRouteError && err.code === 'NO_CODEPILOT_PROVIDER',
+    );
+    assert.throws(
+      () => resolveAutomaticSessionRoute('user_onboarding', { providerId: 'antigravity_account', modelId: 'gemini-4-neon' }),
+      (err: unknown) => err instanceof AutomaticSessionRouteError && err.code === 'NO_CODEPILOT_PROVIDER',
+    );
+    // D4 + pre-Phase 7: IM bridge and scheduled tasks exclude Antigravity Runtime
+    assert.throws(
+      () => resolveAutomaticSessionRoute('bridge', { runtimeId: 'antigravity_runtime', providerId: 'antigravity_account', modelId: 'gemini-4-neon' }),
+      (err: unknown) => err instanceof AutomaticSessionRouteError && err.code === 'ROUTE_UNAVAILABLE',
+    );
+    assert.throws(
+      () => resolveAutomaticSessionRoute('scheduled_task', { runtimeId: 'antigravity_runtime', providerId: 'antigravity_account', modelId: 'gemini-4-neon' }),
+      (err: unknown) => err instanceof AutomaticSessionRouteError && err.code === 'ROUTE_UNAVAILABLE',
     );
   });
 

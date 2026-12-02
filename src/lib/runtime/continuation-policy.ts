@@ -40,6 +40,13 @@ export const RUNTIME_CONTINUATION_POLICIES: Readonly<Record<RuntimeId, RuntimeCo
     contextImport: 'canonical_handoff',
     source: 'adapter',
   },
+  antigravity_runtime: {
+    continuationKey: 'antigravity_runtime:acp_session',
+    modelChange: 'in_session',
+    providerInstanceChange: 'unsupported',
+    contextImport: 'unsupported',
+    source: 'adapter',
+  },
 };
 
 export function getRuntimeContinuationPolicy(runtimeId: RuntimeId): RuntimeContinuationPolicy {

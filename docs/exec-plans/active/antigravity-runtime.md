@@ -2,7 +2,7 @@
 
 > 创建时间：2026-12-02
 > 最后更新：2026-12-02
-> 状态：🔄 Phase 1（ACP 客户端、进程管理、contract tests）完成（2026-12-02）；Phase 2 待确认后开始
+> 状态：🔄 Phase 2（运行时注册、虚拟服务商、模型发现与过滤）完成（2026-12-02）；Phase 3 待确认后开始
 > 协议事实与帧样本：[docs/research/antigravity-acp-poc/](../../research/antigravity-acp-poc/README.md)
 > 条款依据：[external-facts.md](../../external-facts.md)「Google Antigravity 条款」与「Antigravity CLI `agy` 1.5.21」
 
@@ -87,7 +87,7 @@
 |---|---|---|---|
 | 0 | 条款核对、协议实测、帧样本 | ✅ 完成（2026-12-02） | 无；产出见 research 目录 |
 | 1 | ACP 客户端、进程管理、contract tests | ✅ 完成（2026-12-02） | 无；35 项 Phase 1 离线 contract/unit 测试全绿（不拉起真实 `agy`） |
-| 2 | 运行时注册、虚拟服务商、模型发现 | 📋 待开始 | 运行时选择里出现 Antigravity，模型列表来自 `agy` |
+| 2 | 运行时注册、虚拟服务商、模型发现 | ✅ 完成（2026-12-02） | 运行时选择里出现 Antigravity，模型列表来自 `agy models` / `configOptions` 且仅放行 `gemini-*`（离线单测全绿；真实 UI/smoke 留待 Phase 5/6） |
 | 3 | 事件映射与权限确认 | 📋 待开始 | 能对话；工具调用和 diff 可见；允许 / 拒绝 / 取消都生效 |
 | 4 | 会话续接 | 📋 待开始 | 重启 CodePilot 后接着聊，`agy` 记得之前的内容 |
 | 5 | 设置页、能力说明、文案、额度 | 📋 待开始 | Harness 账号区块；不支持的能力有说明 |
@@ -114,16 +114,16 @@
 
 动手前读 `docs/guardrails/ProviderManagement.md`、`ModelDiscovery.md`、`ComposerModelSelection.md`。
 
-- [ ] `runtime-catalog.ts` 注册 `antigravity_runtime`（需要新的 exposure key 和品牌图标类型），`runtime/index.ts` 注册 driver，`chat-runtime.ts` 里两处写死三个 id 的地方补上。
-- [ ] `resolveRuntime` 增加显式分支：会话归属 Antigravity 但 `agy` 不可用时报错，不回退。
-- [ ] `continuation-policy.ts`：换模型 `in_session`，`contextImport: 'unsupported'`。只有一个虚拟服务商，不存在换服务商。
-- [ ] `runtime-compat.ts` 与 `src/types/index.ts` 增加 `antigravity_account` tier；`route-validation.ts` 只允许它出现在 Antigravity 运行时下，也不允许其他服务商进入 Antigravity 运行时。更新 Runtime.md §2.2 命中表。
-- [ ] 助理（引导、签到、心跳）的路由解析排除 Antigravity（U4），补进 `assistant-runtime-boundary.test.ts`。IM 桥接和子 Agent 首版同样排除（D4）。定时任务在 Phase 7 之前也先排除。
-- [ ] 模型过滤（U2）：只放行 id 以 `gemini-` 开头的条目，过滤放在服务端路由校验和模型列表两处，不只在界面上隐藏。测试用握手样本断言 Claude 两个模型不出现、手工指定 Claude 模型 id 的路由被拒绝。
-- [ ] 模型列表来源：有会话时用 `session/new` / `session/resume` 返回的 `configOptions`；还没有会话时用 `agy models`。先采一份 `agy models` 的输出样本，确认格式能稳定解析；不能就改成「首次发送后才显示完整列表」，不写死模型表。
-- [ ] 确认空会话会不会留在用户的 Antigravity 历史里。会留就不能为了拿模型列表而建会话。
-- [ ] `thought_level` 的可选项跟随当前模型的 `configOptions`，不按模型名推断。
-- [ ] `capability-contract.ts` 现在规定 `status: 'live'` 的能力不允许任何运行时是 `unsupported`。Antigravity 对全部 CodePilot 能力都是「按条款不注入」，需要先定表达方式：建议让这条规则只约束声明了 `projectionModes` 的运行时，Antigravity 的 `projectionModes` 为空数组，并在扩展页显示固定原因。这一条改的是共享契约，单独提交、单独评审。
+- [x] `runtime-catalog.ts` 注册 `antigravity_runtime`（需要新的 exposure key 和品牌图标类型），`runtime/index.ts` 注册 driver，`chat-runtime.ts` 里两处写死三个 id 的地方补上。
+- [x] `resolveRuntime` 增加显式分支：会话归属 Antigravity 但 `agy` 不可用时报错，不回退。
+- [x] `continuation-policy.ts`：换模型 `in_session`，`contextImport: 'unsupported'`。只有一个虚拟服务商，不存在换服务商。
+- [x] `runtime-compat.ts` 与 `src/types/index.ts` 增加 `antigravity_account` tier；`route-validation.ts` 只允许它出现在 Antigravity 运行时下，也不允许其他服务商进入 Antigravity 运行时。更新 Runtime.md §2.2 命中表。
+- [x] 助理（引导、签到、心跳）的路由解析排除 Antigravity（U4），补进 `assistant-runtime-boundary.test.ts`。IM 桥接和子 Agent 首版同样排除（D4）。定时任务在 Phase 7 之前也先排除。
+- [x] 模型过滤（U2）：只放行 id 以 `gemini-` 开头的条目，过滤放在服务端路由校验和模型列表两处，不只在界面上隐藏。测试用握手样本断言 Claude 两个模型不出现、手工指定 Claude 模型 id 的路由被拒绝。
+- [x] 模型列表来源：有会话时用 `session/new` / `session/resume` 返回的 `configOptions`；还没有会话时用 `agy models`。已采 `agy models` 输出样本（`fixtures/cli-models.tsv`），非 TTY stdout 为稳定两列 TSV（`<modelId>\t<Display Name>`），不写死模型表。
+- [x] 确认空会话会不会留在用户的 Antigravity 历史里：已实测（2026-12-02）仅调用 `session/new` 不发 `session/prompt` **会**持久化进 `agy conversations list`（实测后已清理），因此绝不为获取模型列表创建空会话，无会话时仅通过 `agy models` 获取。
+- [x] `thought_level` 的可选项跟随当前模型的 `configOptions`，不按模型名推断。
+- [x] `capability-contract.ts` 现在规定 `status: 'live'` 的能力不允许任何运行时是 `unsupported`。Antigravity 对全部 CodePilot 能力都是「按条款不注入」，已按「仅约束声明了 `projectionModes` 的运行时」重构共享契约并单独提交（`7aafd99e`）；Antigravity 的 `projectionModes` 为空数组，能力矩阵与扩展矩阵统一输出固定 `noProjectionReason`。
 
 ### Phase 3 — 事件映射与权限
 

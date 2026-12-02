@@ -1,5 +1,6 @@
 import {
   HARNESS_CAPABILITIES,
+  getCapabilityExposure,
   type CapabilityContract,
 } from '@/lib/harness/capability-contract';
 import {
@@ -50,8 +51,7 @@ function declaration(
   cell: CapabilityMatrixCell,
 ): RuntimeCapabilityDeclaration {
   const canonical = canonicalCapability(capability);
-  const registration = requireRuntimeRegistration(cell.runtimeId);
-  const exposure = capability.exposure[registration.exposureKey];
+  const exposure = getCapabilityExposure(capability, cell.runtimeId);
   return {
     ...canonical,
     execution: cell.status,

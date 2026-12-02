@@ -645,6 +645,7 @@ export type ProviderRuntimeCompat =
   | 'codepilot_only'
   | 'native_only'
   | 'codex_account'
+  | 'antigravity_account'
   | 'media_only'
   | 'unknown';
 

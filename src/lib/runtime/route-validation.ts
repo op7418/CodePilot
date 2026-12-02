@@ -6,6 +6,11 @@ import {
   listManagedVirtualProviderModelGroups,
 } from '@/lib/managed-virtual-provider-models';
 import { buildCodexProviderModelGroup } from '@/lib/codex/models';
+import {
+  ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+  buildAntigravityProviderModelGroup,
+  isAllowedAntigravityModelId,
+} from '@/lib/antigravity/models';
 import { isServerRecoverySafeMode } from '@/lib/server-recovery-safe-mode';
 import type { RuntimeRouteIdentity } from './continuation-policy';
 
@@ -23,8 +28,33 @@ export type RouteValidationResult =
 export async function validateRuntimeRoute(
   route: RuntimeRouteIdentity,
   fetchCodexModels = buildCodexProviderModelGroup,
+  fetchAntigravityModels = buildAntigravityProviderModelGroup,
 ): Promise<RouteValidationResult> {
   if (!route.providerId || !route.modelId) return { ok: false, code: 'INVALID_ROUTE_MODEL' };
+
+  // Policy U1 + U2: Antigravity Runtime ONLY accepts `antigravity_account` and
+  // `antigravity_account` ONLY runs on Antigravity Runtime, restricted strictly
+  // to `gemini-*` models (Claude and other prefixes fail closed server-side).
+  if (
+    route.providerId === ANTIGRAVITY_ACCOUNT_PROVIDER_ID
+    || route.runtimeId === 'antigravity_runtime'
+  ) {
+    if (
+      route.providerId !== ANTIGRAVITY_ACCOUNT_PROVIDER_ID
+      || route.runtimeId !== 'antigravity_runtime'
+    ) {
+      return { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' };
+    }
+    if (!isAllowedAntigravityModelId(route.modelId)) {
+      return { ok: false, code: 'INVALID_ROUTE_MODEL' };
+    }
+    const group = await fetchAntigravityModels(
+      isServerRecoverySafeMode() ? { cacheOnly: true } : { timeoutMs: 2500 },
+    );
+    return group?.models.some(model => model.value === route.modelId)
+      ? { ok: true, route }
+      : { ok: false, code: 'INVALID_ROUTE_MODEL' };
+  }
 
   if (route.providerId === 'codex_account') {
     if (route.runtimeId !== 'codex_runtime') {

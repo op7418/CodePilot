@@ -11,9 +11,10 @@
 export type RuntimeExposureKey =
   | 'claudecode_sdk'
   | 'native'
-  | 'codex_proxy';
+  | 'codex_proxy'
+  | 'antigravity_acp';
 
-export type RuntimeBrandIcon = 'anthropic' | 'codepilot' | 'openai';
+export type RuntimeBrandIcon = 'anthropic' | 'codepilot' | 'openai' | 'antigravity';
 
 export interface RuntimeRegistration {
   readonly id: string;
@@ -88,6 +89,24 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
       description: 'runtimeSelector.codexRuntimeDesc',
     },
     icon: 'openai',
+    packagedRegistration: 'explicit',
+  },
+  {
+    id: 'antigravity_runtime',
+    displayName: { zh: 'Antigravity', en: 'Antigravity' },
+    integrationLevel: 'bridge',
+    driverId: 'antigravity_runtime',
+    exposureKey: 'antigravity_acp',
+    projectionModes: [],
+    noProjectionReason: {
+      zh: 'Antigravity 运行时不注入 CodePilot 记忆、小组件、任务与通知、媒体生成、MCP 或 Skill；你在 agy 中配置的扩展由 agy 自行加载。',
+      en: 'Antigravity Runtime does not inject CodePilot memory, widgets, tasks, media generation, MCP servers, or skills; extensions configured in agy continue to load natively.',
+    },
+    translationKeys: {
+      label: 'runtimeSelector.antigravityRuntime',
+      description: 'runtimeSelector.antigravityRuntimeDesc',
+    },
+    icon: 'antigravity',
     packagedRegistration: 'explicit',
   },
 ] as const satisfies readonly RuntimeRegistration[];

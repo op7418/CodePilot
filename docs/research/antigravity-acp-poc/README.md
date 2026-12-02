@@ -130,7 +130,7 @@
 - `plan` 模式是否真的不写文件、不跑命令。
 - `accept-edits` 和 `auto` 模式下权限请求实际减少了哪些。
 - 普通进程里建的会话能否在带 `--dangerously-skip-permissions` 的进程里恢复。
-- 没有发过 prompt 的空会话会不会留在 `agy conversations list` 里。
+- 没有发过 prompt 的空会话会不会留在 `agy conversations list` 里：**已实测（2026-12-02）会留下记录**（只调 `initialize` + `session/new` 即写入 `agy conversations list`，测试会话已用 `agy conversations clean` 删除）。因此禁止为了拉模型列表而建空会话；无会话时改用 `agy models`（管道输出为干净的 `<modelId>\t<Display Name>` TSV，加载提示走 stderr，不创建会话）。
 - 把 `/compact` 这类 slash 命令作为 prompt 文本发过去是否生效。
 - turn 进行中再发一条 prompt 的行为。
 - ACP elicitation（harness 主动向用户提问）。
@@ -160,6 +160,7 @@
 | `resume-across-flagged-and-plain-process.ndjson` | 上一个会话在不带参数的新进程里 `session/resume` |
 | `headless-stream-json.ndjson` | `agy -p … --output-format stream-json` |
 | `headless-usage.json` | `agy -p "/usage" --output-format json` |
+| `cli-models.tsv` | `agy models` 非 TTY 管道输出（TSV，与 `session/new` `availableModels` 一致） |
 
 ## 重新采样
 

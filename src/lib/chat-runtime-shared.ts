@@ -97,6 +97,7 @@ export function chatRuntimeParamForSession(runtimePin: string | undefined | null
 export function agentRuntimeToChatRuntime(stored: string | undefined | null): ChatRuntime {
   if (stored === 'native') return 'codepilot_runtime';
   if (stored === 'codex_runtime') return 'codex_runtime';
+  if (stored === 'antigravity_runtime') return 'antigravity_runtime';
   // Default covers 'claude-code-sdk' + legacy 'auto' + undefined / null /
   // any unknown value, matching the resolver's first-paint default.
   return 'claude_code';

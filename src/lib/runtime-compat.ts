@@ -280,6 +280,17 @@ export function getModelCompat(args: {
       reasons.codepilot_runtime =
         'Codex Account model — only reachable through Codex Runtime';
       break;
+    case 'antigravity_account':
+      // Antigravity Account models flow strictly through Antigravity Runtime
+      // (`agy acp`). They are never exposed to other runtimes or provider proxy.
+      supported.add('antigravity_runtime');
+      reasons.claude_code =
+        'Antigravity Account model — only reachable through Antigravity Runtime';
+      reasons.codepilot_runtime =
+        'Antigravity Account model — only reachable through Antigravity Runtime';
+      reasons.codex_runtime =
+        'Antigravity Account model — only reachable through Antigravity Runtime';
+      break;
     case 'unknown':
       // We don't know the right answer — let the user verify. Both
       // legacy runtimes keep the model visible until they hide it
@@ -296,6 +307,15 @@ export function getModelCompat(args: {
   // through reasons today; UI bilingual layer can pull from the
   // exported const directly when it adds the en mirror.
   void CODEX_PROXY_PENDING_REASON_EN;
+
+  // Policy U1: Antigravity Runtime only uses its built-in Antigravity Account
+  // Gemini models; third-party / other providers cannot enter it.
+  if (providerCompat !== 'antigravity_account') {
+    reasons.antigravity_runtime =
+      args.reasonLocale === 'zh'
+        ? 'Antigravity 运行时仅支持其账号自带的 Gemini 模型，不接入第三方服务商'
+        : 'Antigravity Runtime only uses built-in Gemini models from your Antigravity account';
+  }
 
   if (tokenDance && !tokenDanceMessages) {
     reasons.claude_code = translate(args.reasonLocale ?? 'en', 'provider.tokenDanceMessagesUnavailable');
@@ -326,6 +346,7 @@ export function compatLabel(compat: ProviderRuntimeCompat, isZh: boolean, provid
       return isZh ? 'OpenRouter · Claude Code 兼容' : 'OpenRouter · Claude Code compat';
     case 'codepilot_only':           return isZh ? 'CodePilot · Codex' : 'CodePilot · Codex';
     case 'codex_account':            return isZh ? 'Codex 账号' : 'Codex Account';
+    case 'antigravity_account':      return isZh ? 'Antigravity 账号' : 'Antigravity Account';
     case 'media_only':               return isZh ? '图片生成' : 'Image gen';
     case 'unknown':                  return isZh ? '需验证' : 'Needs verification';
   }
@@ -363,6 +384,10 @@ export function compatTooltip(compat: ProviderRuntimeCompat, isZh: boolean, prov
       return isZh
         ? '已登录 Codex 账号的原生模型，仅通过本机 codex app-server 在 Codex Runtime 下使用'
         : 'Native models from the logged-in Codex account — only reachable through the local codex app-server in Codex Runtime';
+    case 'antigravity_account':
+      return isZh
+        ? '已登录 Antigravity 账号自带的 Gemini 模型，仅通过本机 agy ACP 在 Antigravity 运行时下使用'
+        : 'Built-in Gemini models from your logged-in Antigravity account — only reachable via local agy ACP in Antigravity Runtime';
     case 'media_only':
       return isZh
         ? '图片生成服务，只用于媒体创作功能，不出现在聊天模型选择器'
@@ -396,6 +421,7 @@ export function compatTone(compat: ProviderRuntimeCompat): string {
       return 'bg-status-info-muted text-status-info-foreground';
     case 'codepilot_only':           return 'bg-primary/10 text-primary';
     case 'codex_account':            return 'bg-status-info-muted text-status-info-foreground';
+    case 'antigravity_account':      return 'bg-status-info-muted text-status-info-foreground';
     case 'media_only':               return 'bg-muted text-muted-foreground';
     case 'unknown':                  return 'bg-muted text-muted-foreground';
   }
@@ -413,6 +439,7 @@ export function compatDotColor(compat: ProviderRuntimeCompat): string {
     case 'openrouter_anthropic_skin': return 'bg-status-info-foreground';
     case 'codepilot_only':           return 'bg-primary';
     case 'codex_account':            return 'bg-status-info-foreground';
+    case 'antigravity_account':      return 'bg-status-info-foreground';
     case 'media_only':               return 'bg-muted-foreground';
     case 'unknown':                  return 'bg-muted-foreground';
   }

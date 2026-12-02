@@ -1874,6 +1874,8 @@ const en = {
   'runtimeSelector.codepilotRuntimeDesc': 'OpenAI-compatible',
   'runtimeSelector.codexRuntime': 'Codex',
   'runtimeSelector.codexRuntimeDesc': 'Codex account · native',
+  'runtimeSelector.antigravityRuntime': 'Antigravity',
+  'runtimeSelector.antigravityRuntimeDesc': 'Antigravity account · Gemini',
   'runtime.codexRecoveryAction': 'Copy command & open PowerShell',
   'runtime.codexRecoveryPreparing': 'Preparing PowerShell…',
   'runtime.codexRecoveryReady': 'Install command copied and PowerShell opened. Paste it, then press Enter.',

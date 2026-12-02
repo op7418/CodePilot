@@ -32,6 +32,13 @@ export function getRuntimeCompactionPolicy(runtimeId: RuntimeId): RuntimeCompact
         source: 'runtime_managed',
         recreatedUnderlyingSession: false,
       };
+    case 'antigravity_runtime':
+      return {
+        runtimeId,
+        mode: 'reactive_only',
+        source: 'runtime_managed',
+        recreatedUnderlyingSession: false,
+      };
     default: {
       const exhaustive: never = runtimeId;
       return exhaustive;

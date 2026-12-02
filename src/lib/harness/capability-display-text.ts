@@ -259,6 +259,15 @@ export const USER_EXTENSIONS_SUMMARY: Record<RuntimeId, UserExtensionsSummary> =
       en: 'Project CLAUDE.md is still visible to the model as a text prompt, but user-defined MCP servers / Skills / slash commands cannot be called on the Codex path. Switch to Claude Code or CodePilot to use them.',
     },
   },
+  antigravity_runtime: {
+    runtimeId: 'antigravity_runtime',
+    status: 'perception_only',
+    label: { zh: '用户自定义 MCP / Skills', en: 'User MCP / Skills' },
+    description: {
+      zh: 'Antigravity 运行时不注入 CodePilot 中配置的 MCP、Skills 或项目规则；你在 agy 中配置的扩展仍由 agy 自行加载。如需使用 CodePilot 扩展，请切到 Claude Code 或 CodePilot。',
+      en: 'Antigravity Runtime does not inject CodePilot-configured MCP servers, skills, or workspace rules; extensions configured inside agy continue to load natively. Switch to Claude Code or CodePilot to use CodePilot extensions.',
+    },
+  },
 };
 
 /** Convenience lookup with a defensive default — returns the codex

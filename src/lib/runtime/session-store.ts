@@ -76,6 +76,9 @@ export function getRuntimeSessionRef(
         },
       };
     }
+    case 'antigravity_runtime':
+      // Phase 4 adds persistent ACP sessionId column + resume storage.
+      return null;
     default: {
       // Exhaustiveness — when a new RuntimeId lands here, TS will fail
       // compilation forcing the implementer to add a case.
@@ -119,6 +122,9 @@ export function setRuntimeSessionRef(
       updateCodexThreadId(chatSessionId, ref.token, providerId, mcpFingerprint);
       return;
     }
+    case 'antigravity_runtime':
+      // Phase 4 persists ACP sessionId.
+      return;
     default: {
       const _: never = ref.runtimeId;
       throw new Error(`setRuntimeSessionRef: unknown runtime ${String(_)}`);
@@ -154,6 +160,9 @@ export function clearRuntimeSessionRef(
       // also clears the bound provider id so the next start writes
       // a fresh pair. Phase 8 Phase 2 — also clears the MCP fingerprint.
       updateCodexThreadId(chatSessionId, '', '', '');
+      return;
+    case 'antigravity_runtime':
+      // Phase 4 clears persisted ACP sessionId.
       return;
     default: {
       const _: never = runtimeId;

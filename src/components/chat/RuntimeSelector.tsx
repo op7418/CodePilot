@@ -13,6 +13,7 @@ import {
 import { CaretDown } from '@/components/ui/icon';
 import Anthropic from '@lobehub/icons/es/Anthropic';
 import OpenAI from '@lobehub/icons/es/OpenAI';
+import Antigravity from '@lobehub/icons/es/Antigravity';
 import { MonolithIcon } from '@/components/brand/MonolithIcon';
 import type { ChatRuntime } from '@/lib/chat-runtime-shared';
 import { RUNTIME_IDS, type RuntimeId } from '@/lib/runtime/runtime-id';
@@ -60,6 +61,7 @@ export function RuntimeIcon({ runtime, size, className }: { runtime: RuntimeId; 
   const icon: RuntimeBrandIcon = requireRuntimeRegistration(runtime).icon;
   if (icon === 'anthropic') return <Anthropic size={size} className={className} />;
   if (icon === 'openai') return <OpenAI size={size} className={className} />;
+  if (icon === 'antigravity') return <Antigravity size={size} className={className} />;
   return <MonolithIcon size={size} className={className} />;
 }
 

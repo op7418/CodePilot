@@ -1,0 +1,371 @@
+/**
+ * Antigravity model discovery, strict Gemini-only filtering, and `thought_level`
+ * extraction.
+ *
+ * Model sources (never hardcodes a model list; never creates an empty ACP
+ * session because `session/new` persists into `agy conversations list`):
+ *   1. Active session `configOptions` (from `session/new`, `session/resume`,
+ *      or `config_option_update`) — authoritative for the session's current
+ *      model and its exact `thought_level` options.
+ *   2. `agy models` CLI (piped TSV `<modelId>\t<Display Name>`) — used when
+ *      no ACP session has been opened yet, bounded by a short timeout and
+ *      never invoked on passive `cacheOnly` full-catalog reads.
+ *
+ * Policy (U2): only model IDs starting with `gemini-` are exposed. Claude and
+ * any other non-Gemini prefixes are filtered out in BOTH model listing and
+ * server-side route validation.
+ *
+ * Policy (Phase 2 #9): `thought_level` options come strictly from the active
+ * `configOptions` returned by `agy`, never inferred from model names.
+ */
+
+import { spawn } from 'node:child_process';
+import type { ProviderModelGroup } from '@/types';
+import { isServerRecoverySafeMode } from '../server-recovery-safe-mode';
+import { ANTIGRAVITY_ALLOWED_ARGS } from './args';
+import { buildAntigravityLaunch, findAntigravityBinary } from './binary-discovery';
+import { buildAntigravityAcpEnv } from './process-manager';
+import type { AcpConfigOption, AcpModelOption, AcpSessionOpenResult } from './types';
+
+export const ANTIGRAVITY_ACCOUNT_PROVIDER_ID = 'antigravity_account' as const;
+const ANTIGRAVITY_MODEL_PREFIX = 'gemini-';
+
+const CACHE_TTL_MS = 30_000;
+const DEFAULT_FETCH_TIMEOUT_MS = 2_500;
+const FAILURE_COOLDOWN_MS = 5_000;
+
+export interface AntigravityDiscoveredModel {
+  readonly modelId: string;
+  readonly name: string;
+  /** Populated ONLY when observed from `configOptions` for the current model. */
+  readonly supportedThoughtLevels?: readonly string[];
+  readonly currentThoughtLevel?: string;
+}
+
+export interface AntigravityModelFetchOptions {
+  readonly force?: boolean;
+  readonly cacheOnly?: boolean;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * U2 policy gate: Antigravity Runtime exposes Gemini-family models only
+ * (including the three `gemini-pro-orchestrator*` entries). Claude and any
+ * other prefixes are excluded everywhere on the server and in pickers.
+ */
+export function isAllowedAntigravityModelId(modelId: unknown): modelId is string {
+  if (typeof modelId !== 'string') return false;
+  const trimmed = modelId.trim();
+  return trimmed.length > ANTIGRAVITY_MODEL_PREFIX.length
+    && trimmed.startsWith(ANTIGRAVITY_MODEL_PREFIX)
+    && trimmed === modelId;
+}
+
+/**
+ * Parse `agy models` output (piped TSV `<id>\t<Display Name>` or TTY space-
+ * padded columns) and apply the strict `gemini-` prefix filter.
+ */
+export function parseAntigravityModelsOutput(stdout: string): AntigravityDiscoveredModel[] {
+  const models: AntigravityDiscoveredModel[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    let id: string;
+    let label: string;
+    const tabIndex = line.indexOf('\t');
+    if (tabIndex > 0) {
+      id = line.slice(0, tabIndex).trim();
+      label = line.slice(tabIndex + 1).trim();
+    } else {
+      const cols = line.split(/\s{2,}/);
+      if (cols.length < 2) continue;
+      id = cols[0].trim();
+      label = cols.slice(1).join(' ').trim();
+    }
+
+    if (!isAllowedAntigravityModelId(id) || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ modelId: id, name: label || id });
+  }
+
+  return models;
+}
+
+/**
+ * Extract `thought_level` choices strictly from `configOptions` for `modelId`.
+ * Returns `null` whenever `configOptions` is not currently active for `modelId`
+ * (never infers effort levels from model names).
+ */
+export function getAntigravityThoughtLevelsForModel(
+  configOptions: readonly AcpConfigOption[] | undefined,
+  modelId: string,
+): { readonly levels: readonly string[]; readonly currentValue?: string } | null {
+  if (!Array.isArray(configOptions) || !isAllowedAntigravityModelId(modelId)) return null;
+  const modelOpt = configOptions.find((o) => o.id === 'model');
+  const thoughtOpt = configOptions.find((o) => o.id === 'thought_level');
+  if (!modelOpt || !thoughtOpt) return null;
+  if (modelOpt.currentValue !== modelId) return null;
+  const levels = thoughtOpt.options
+    .map((opt: { value?: unknown }) => opt.value)
+    .filter((val: unknown): val is string => typeof val === 'string' && val.trim().length > 0);
+  if (levels.length === 0) return null;
+  return {
+    levels,
+    ...(typeof thoughtOpt.currentValue === 'string' ? { currentValue: thoughtOpt.currentValue } : {}),
+  };
+}
+
+/**
+ * Extract filtered Gemini models from ACP `configOptions` (`session/new`,
+ * `session/resume`, or `config_option_update`). Only the active model receives
+ * `supportedThoughtLevels` from `configOptions.thought_level`.
+ */
+export function extractAntigravityModelsFromConfigOptions(
+  configOptions: readonly AcpConfigOption[] | undefined,
+): AntigravityDiscoveredModel[] {
+  if (!Array.isArray(configOptions)) return [];
+  const modelOpt = configOptions.find((o) => o.id === 'model');
+  if (!modelOpt || !Array.isArray(modelOpt.options)) return [];
+
+  const models: AntigravityDiscoveredModel[] = [];
+  const seen = new Set<string>();
+  for (const opt of modelOpt.options) {
+    if (!isAllowedAntigravityModelId(opt.value) || seen.has(opt.value)) continue;
+    seen.add(opt.value);
+    const thought = getAntigravityThoughtLevelsForModel(configOptions, opt.value);
+    models.push({
+      modelId: opt.value,
+      name: opt.name || opt.value,
+      ...(thought
+        ? {
+            supportedThoughtLevels: thought.levels,
+            ...(thought.currentValue ? { currentThoughtLevel: thought.currentValue } : {}),
+          }
+        : {}),
+    });
+  }
+  return models;
+}
+
+/**
+ * Extract filtered Gemini models from a `session/new` or `session/resume`
+ * result, preferring `configOptions` when present and falling back to
+ * `models.availableModels`.
+ */
+export function extractAntigravityModelsFromSessionOpen(
+  open: AcpSessionOpenResult,
+): AntigravityDiscoveredModel[] {
+  const fromConfig = extractAntigravityModelsFromConfigOptions(open.configOptions);
+  if (fromConfig.length > 0) return fromConfig;
+  const rawModels: readonly AcpModelOption[] = open.models?.availableModels ?? [];
+  const out: AntigravityDiscoveredModel[] = [];
+  const seen = new Set<string>();
+  for (const m of rawModels) {
+    if (!isAllowedAntigravityModelId(m.modelId) || seen.has(m.modelId)) continue;
+    seen.add(m.modelId);
+    out.push({ modelId: m.modelId, name: m.name || m.modelId });
+  }
+  return out;
+}
+
+// ── In-process cache + bounded `agy models` CLI runner ──────────────
+
+interface CacheEntry {
+  fetchedAt: number;
+  models: readonly AntigravityDiscoveredModel[];
+}
+
+type FetchModelsCliFn = (timeoutMs: number) => Promise<readonly AntigravityDiscoveredModel[]>;
+
+let cliCache: CacheEntry | null = null;
+let sessionConfigOptionsSnapshot: readonly AcpConfigOption[] | null = null;
+let cacheGeneration = 0;
+let activeFetch: { generation: number; promise: Promise<readonly AntigravityDiscoveredModel[]> } | null = null;
+let failureCooldownUntil = 0;
+let customCliFetcherForTest: FetchModelsCliFn | null = null;
+
+function runAgyModelsCli(timeoutMs: number): Promise<readonly AntigravityDiscoveredModel[]> {
+  if (customCliFetcherForTest) {
+    return customCliFetcherForTest(timeoutMs);
+  }
+  if (isServerRecoverySafeMode()) {
+    return Promise.resolve([]);
+  }
+  const binary = findAntigravityBinary();
+  if (!binary) {
+    return Promise.resolve([]);
+  }
+
+  return new Promise<readonly AntigravityDiscoveredModel[]>((resolve, reject) => {
+    const launch = buildAntigravityLaunch(binary, ANTIGRAVITY_ALLOWED_ARGS.models);
+    const proc = spawn(launch.command, launch.args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
+      env: buildAntigravityAcpEnv(process.env, process.platform),
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const timer = setTimeout(() => {
+      try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+      finish(() => reject(new Error(`agy models timed out after ${timeoutMs}ms`)));
+    }, timeoutMs);
+    timer.unref?.();
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      stdoutChunks.push(chunk);
+    });
+    proc.stderr.on('data', () => {
+      // Drain stderr ("Fetching available models...") so child never blocks.
+    });
+    proc.once('error', (err) => {
+      finish(() => reject(err));
+    });
+    proc.once('exit', (code) => {
+      if (code !== 0) {
+        finish(() => reject(new Error(`agy models exited with code ${String(code)}`)));
+        return;
+      }
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      finish(() => resolve(parseAntigravityModelsOutput(stdout)));
+    });
+  });
+}
+
+/**
+ * Record `configOptions` observed from a live ACP session (`session/new`,
+ * `session/resume`, `config_option_update`) so the picker reflects the active
+ * model's `thought_level` options without creating any extra session.
+ */
+export function recordAntigravitySessionConfigOptions(
+  configOptions: readonly AcpConfigOption[] | undefined,
+): void {
+  if (!Array.isArray(configOptions) || configOptions.length === 0) return;
+  sessionConfigOptionsSnapshot = configOptions.map((opt) => ({
+    ...opt,
+    options: [...opt.options],
+  }));
+}
+
+export function invalidateAntigravityModelsCache(): void {
+  cacheGeneration += 1;
+  cliCache = null;
+  sessionConfigOptionsSnapshot = null;
+  activeFetch = null;
+  failureCooldownUntil = 0;
+}
+
+export function __setAntigravityModelsFetcherForTest(fn: FetchModelsCliFn | null): void {
+  customCliFetcherForTest = fn;
+}
+
+/**
+ * Return Antigravity's discovered Gemini models.
+ *
+ * - Prefers observed session `configOptions` when available (unless `force`).
+ * - Otherwise serves the short-TTL `agy models` cache, or runs `agy models`
+ *   when not `cacheOnly` and not in recovery safe mode.
+ */
+export async function listAntigravityModels(
+  options: AntigravityModelFetchOptions = {},
+): Promise<readonly AntigravityDiscoveredModel[]> {
+  if (!options.force && sessionConfigOptionsSnapshot) {
+    const fromSession = extractAntigravityModelsFromConfigOptions(sessionConfigOptionsSnapshot);
+    if (fromSession.length > 0) return fromSession;
+  }
+
+  const now = Date.now();
+  if (options.cacheOnly) {
+    return cliCache?.models ?? [];
+  }
+
+  if (!options.force && cliCache && now - cliCache.fetchedAt < CACHE_TTL_MS) {
+    return cliCache.models;
+  }
+
+  if (!options.force && now < failureCooldownUntil) {
+    return cliCache?.models ?? [];
+  }
+
+  if (activeFetch && activeFetch.generation === cacheGeneration) {
+    return activeFetch.promise;
+  }
+
+  const generation = cacheGeneration;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+
+  const entry: { generation: number; promise: Promise<readonly AntigravityDiscoveredModel[]> } = {
+    generation,
+    promise: Promise.resolve([]),
+  };
+  const promise = (async () => {
+    try {
+      const raw = await runAgyModelsCli(timeoutMs);
+      // Enforce U2 filter even on injected/cached results.
+      const filtered = raw.filter((m) => isAllowedAntigravityModelId(m.modelId));
+      if (generation === cacheGeneration && filtered.length > 0) {
+        cliCache = { fetchedAt: Date.now(), models: filtered };
+      }
+      return filtered;
+    } catch (err) {
+      if (generation === cacheGeneration) {
+        failureCooldownUntil = Date.now() + FAILURE_COOLDOWN_MS;
+      }
+      throw err;
+    } finally {
+      if (activeFetch === entry) {
+        activeFetch = null;
+      }
+    }
+  })();
+
+  entry.promise = promise;
+  activeFetch = entry;
+  return promise;
+}
+
+/**
+ * Build the `ProviderModelGroup` for the `antigravity_account` virtual
+ * provider. Returns `null` when no Gemini models are currently available.
+ */
+export async function buildAntigravityProviderModelGroup(
+  options: AntigravityModelFetchOptions = {},
+): Promise<ProviderModelGroup | null> {
+  const models = await listAntigravityModels(options);
+  if (models.length === 0) return null;
+
+  return {
+    provider_id: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+    provider_name: 'Antigravity',
+    provider_type: 'antigravity',
+    preset_key: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+    protocol: 'antigravity',
+    compat: 'antigravity_account',
+    models: models.map((m) => ({
+      value: m.modelId,
+      label: m.name,
+      capabilities:
+        m.supportedThoughtLevels && m.supportedThoughtLevels.length > 0
+          ? {
+              reasoning: true,
+              toolUse: true,
+              supportsEffort: true,
+              supportedEffortLevels: [...m.supportedThoughtLevels],
+            }
+          : {
+              toolUse: true,
+            },
+    })),
+  };
+}

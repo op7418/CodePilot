@@ -14,6 +14,7 @@ import {
 } from '@/lib/runtime-compat';
 import { isChatRuntimeParam, resolveChatRuntimeParam, type ChatRuntime } from '@/lib/chat-runtime';
 import { buildCodexProviderModelGroup } from '@/lib/codex/models';
+import { buildAntigravityProviderModelGroup } from '@/lib/antigravity/models';
 import { isServerRecoverySafeMode } from '@/lib/server-recovery-safe-mode';
 
 // Default Claude model options (for the built-in 'env' provider).
@@ -550,6 +551,30 @@ export async function GET(request: NextRequest) {
         if (codexGroup) groups.push(codexGroup);
       } catch {
         /* Codex module not available; ignore. */
+      }
+    }
+
+    // Antigravity Account virtual provider (`antigravity_account`) — follows
+    // the exact same spawn/cache discipline as Codex: explicit
+    // `antigravity_runtime` filter may run bounded `agy models` (unless in
+    // recovery safe mode); passive full-catalog reads are strictly cache-only.
+    if (runtimeFilter === 'antigravity_runtime') {
+      try {
+        const agyGroup = await buildAntigravityProviderModelGroup(
+          isServerRecoverySafeMode()
+            ? { cacheOnly: true }
+            : { timeoutMs: 2500 },
+        );
+        if (agyGroup) groups.push(agyGroup);
+      } catch {
+        /* degraded: agy unreachable / timed out — no Antigravity group. */
+      }
+    } else if (!runtimeFilter) {
+      try {
+        const agyGroup = await buildAntigravityProviderModelGroup({ cacheOnly: true });
+        if (agyGroup) groups.push(agyGroup);
+      } catch {
+        /* Antigravity cache empty or unavailable; ignore. */
       }
     }
 

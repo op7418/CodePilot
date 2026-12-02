@@ -84,7 +84,9 @@ interface ResolvedCodePilotCandidate {
 }
 
 export function isHarnessOnlyProviderId(providerId: string | undefined | null): boolean {
-  return providerId === 'env' || providerId === 'codex_account';
+  return providerId === 'env'
+    || providerId === 'codex_account'
+    || providerId === 'antigravity_account';
 }
 
 function resolveCodePilotCandidate(
@@ -389,6 +391,17 @@ export function resolveAutomaticSessionRoute(
   }
 
   const runtimeId = overrides.runtimeId || getActiveChatRuntime();
+  // D4 + pre-Phase 7 gate: IM bridge, sub-agents, and (until Phase 7) scheduled
+  // tasks do not route through Antigravity Runtime.
+  if (
+    runtimeId === 'antigravity_runtime'
+    || overrides.providerId === 'antigravity_account'
+  ) {
+    throw new AutomaticSessionRouteError(
+      'ROUTE_UNAVAILABLE',
+      `Antigravity Runtime is not supported for ${callScene}.`,
+    );
+  }
   const configuredProviderId = overrides.providerId
     || (runtimeId === 'codex_runtime' ? 'codex_account' : getDefaultProviderId())
     || (runtimeId === 'claude_code' ? 'env' : '');
