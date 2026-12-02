@@ -481,7 +481,7 @@ export function ModelSelectorDropdown({
                     <RuntimeIcon runtime={runtimeId} size={16} />
                     <span className="min-w-0 flex-1 truncate">{t(runtimeTranslationKeys(runtimeId).label)}</span>
                     {runtimeId === 'antigravity_runtime' && antigravityBetaPlatform && (
-                      <span className="shrink-0 rounded-full bg-status-warning-muted px-1.5 py-0.2 text-[9px] font-medium text-status-warning-foreground">
+                      <span className="shrink-0 rounded-full bg-status-warning-muted px-1.5 py-0.5 text-[9px] font-medium text-status-warning-foreground">
                         {t('antigravityPlatform.betaShort' as TranslationKey)}
                       </span>
                     )}

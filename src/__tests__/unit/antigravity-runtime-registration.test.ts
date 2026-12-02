@@ -22,6 +22,7 @@ import {
 } from '@/components/chat/RuntimeSwitchMarker';
 import {
   BUILTIN_RUNTIME_REGISTRATIONS,
+  __setRuntimeRolloutOverrideForTest,
   getPickerVisibleRuntimeIds,
   getRuntimeNoProjectionReason,
   requireRuntimeRegistration,
@@ -128,23 +129,21 @@ describe('Phase 2 — Antigravity Runtime registration and fail-closed resolutio
     assert.equal(reg.driverId, 'antigravity_runtime');
     assert.equal(reg.exposureKey, 'antigravity_acp');
     assert.equal(reg.icon, 'antigravity');
-    assert.equal(reg.exposedInPicker, false);
+    assert.equal(reg.exposedInPicker, true);
     assert.deepEqual(reg.projectionModes, []);
     assert.equal(runtimeProjectsCodePilotCapabilities('antigravity_runtime'), false);
     assert.ok(getRuntimeNoProjectionReason('antigravity_runtime')?.zh);
     assert.ok(getRuntimeNoProjectionReason('antigravity_runtime')?.en);
 
-    // Picker hides Antigravity until Phase 3 wires streaming (unless preview env flag is explicitly set).
-    const prevFlag = process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+    // Picker exposes Antigravity by default (Phase 6b), while rollout-off override still gates it cleanly.
+    assert.equal(getPickerVisibleRuntimeIds().includes('antigravity_runtime'), true);
+    __setRuntimeRolloutOverrideForTest('antigravity_runtime', false);
     try {
-      delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
       assert.equal(getPickerVisibleRuntimeIds().includes('antigravity_runtime'), false);
-      process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
-      assert.equal(getPickerVisibleRuntimeIds().includes('antigravity_runtime'), true);
     } finally {
-      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
-      else process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = prevFlag;
+      __setRuntimeRolloutOverrideForTest('antigravity_runtime', null);
     }
+    assert.equal(getPickerVisibleRuntimeIds().includes('antigravity_runtime'), true);
 
     assert.ok(BUILTIN_RUNTIME_REGISTRATIONS.some((r) => r.id === 'antigravity_runtime'));
     assert.ok(getRuntime('antigravity_runtime'));
@@ -380,10 +379,9 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     const open = readHandshakeSessionOpen();
     recordAntigravitySessionConfigOptions('session-route', open.configOptions);
 
-    const prevFlag = process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
     try {
-      // With rollout flag OFF, server route validation and global app settings reject antigravity_runtime.
-      delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+      // With rollout simulated OFF via test override, server route validation and global app settings reject antigravity_runtime.
+      __setRuntimeRolloutOverrideForTest('antigravity_runtime', false);
       const gatedOut = await validateRuntimeRoute({
         runtimeId: 'antigravity_runtime',
         providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
@@ -400,8 +398,8 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
       );
       assert.equal(settingsDenied.status, 400);
 
-      // Enable rollout preview flag for the remaining route checks.
-      process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
+      // Restore default rollout-enabled state for the remaining route checks.
+      __setRuntimeRolloutOverrideForTest('antigravity_runtime', null);
 
       // When `agy` is unavailable or `agy models` fails/times out, report ROUTE_CREDENTIALS_UNAVAILABLE (not INVALID_ROUTE_MODEL).
       const unavailableNull = await validateRuntimeRoute(
@@ -517,8 +515,7 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
       const neonOption = group.models.find((m) => m.value === 'gemini-4-neon');
       assert.deepEqual(neonOption?.capabilities?.supportedEffortLevels, ['low', 'medium', 'high', 'xhigh']);
     } finally {
-      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
-      else process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = prevFlag;
+      __setRuntimeRolloutOverrideForTest('antigravity_runtime', null);
     }
   });
 });

@@ -54,6 +54,7 @@ import {
   classifyLegacyRuntimeBinding,
   isInternalRuntimeSwitchMarker,
 } from '@/lib/runtime/thread-execution-binding';
+import { __setRuntimeRolloutOverrideForTest } from '@/lib/runtime/runtime-catalog';
 import {
   clearRuntimeSessionRef,
   getRuntimeSessionRef,
@@ -583,6 +584,7 @@ describe('Phase 4 — Lost-session fail-closed error, user-confirmed reset with 
   });
 
   afterEach(() => {
+    __setRuntimeRolloutOverrideForTest('antigravity_runtime', null);
     for (const id of createdSessionIds.splice(0)) {
       try { deleteSession(id); } catch { /* ignore */ }
     }
@@ -722,15 +724,18 @@ describe('Phase 4 — Lost-session fail-closed error, user-confirmed reset with 
     assert.equal(msgsAfterError[0].content.includes('"category"'), false);
 
     // 2. Reset route enforces rollout gate, busy lock, and runtime ownership.
-    delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
-    const gatedRes = await resetAntigravitySessionRoute(
-      new NextRequest(`http://localhost/api/chat/sessions/${chatSession.id}/antigravity-session/reset`, {
-        method: 'POST',
-      }),
-      { params: Promise.resolve({ id: chatSession.id }) },
-    );
-    assert.equal(gatedRes.status, 403);
-    process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
+    __setRuntimeRolloutOverrideForTest('antigravity_runtime', false);
+    try {
+      const gatedRes = await resetAntigravitySessionRoute(
+        new NextRequest(`http://localhost/api/chat/sessions/${chatSession.id}/antigravity-session/reset`, {
+          method: 'POST',
+        }),
+        { params: Promise.resolve({ id: chatSession.id }) },
+      );
+      assert.equal(gatedRes.status, 403);
+    } finally {
+      __setRuntimeRolloutOverrideForTest('antigravity_runtime', null);
+    }
 
     const busyLock = 'lock-busy-check';
     assert.equal(acquireSessionLock(chatSession.id, busyLock, 'test', 60), true);

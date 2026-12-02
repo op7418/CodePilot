@@ -129,8 +129,8 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
       description: 'runtimeSelector.antigravityRuntimeDesc',
     },
     icon: 'antigravity',
-    // Hidden in user-facing pickers until Phase 5 rollout completes.
-    exposedInPicker: false,
+    // Phase 6b: exposed across platforms (Windows/Linux carry a beta notice).
+    exposedInPicker: true,
     // U6/U7/D4: v1 accepts interactive chat only; Phase 7 will add `scheduled_task`.
     allowedCallScenes: ['interactive_chat'],
     packagedRegistration: 'explicit',
@@ -190,6 +190,23 @@ export function getRuntimeNoProjectionReason(
   return reg.noProjectionReason;
 }
 
+const runtimeRolloutOverridesForTest = new Map<RegisteredRuntimeId, boolean>();
+
+/**
+ * Test-only hook to simulate rollout-disabled (or enabled) states even when a
+ * runtime has `exposedInPicker: true`. Pass `null` to restore catalog behavior.
+ */
+export function __setRuntimeRolloutOverrideForTest(
+  id: RegisteredRuntimeId,
+  enabled: boolean | null,
+): void {
+  if (enabled === null) {
+    runtimeRolloutOverridesForTest.delete(id);
+  } else {
+    runtimeRolloutOverridesForTest.set(id, enabled);
+  }
+}
+
 /**
  * Whether a runtime is currently enabled for user-facing selection and HTTP
  * execution. Runtimes with `exposedInPicker: false` stay gated on BOTH client
@@ -198,6 +215,8 @@ export function getRuntimeNoProjectionReason(
  */
 export function isRuntimeRolloutEnabled(id: RegisteredRuntimeId): boolean {
   const entry = requireRuntimeRegistration(id);
+  const testOverride = runtimeRolloutOverridesForTest.get(entry.id);
+  if (testOverride !== undefined) return testOverride;
   if (entry.exposedInPicker) return true;
   return (
     entry.id === 'antigravity_runtime'

@@ -167,9 +167,10 @@ export function RuntimeSelector({
                   {id === 'antigravity_runtime' && antigravityBetaPlatform && (
                     <span
                       data-testid="antigravity-platform-beta-badge"
-                      className="inline-flex items-center rounded-full bg-status-warning-muted px-1.5 py-0.2 text-[10px] font-medium text-status-warning-foreground"
+                      title={t('antigravityPlatform.betaNotice' as TranslationKey)}
+                      className="inline-flex items-center rounded-full bg-status-warning-muted px-1.5 py-0.5 text-[10px] font-medium text-status-warning-foreground"
                     >
-                      {t('antigravityPlatform.betaNotice' as TranslationKey)}
+                      {t('antigravityPlatform.betaShort' as TranslationKey)}
                     </span>
                   )}
                 </div>

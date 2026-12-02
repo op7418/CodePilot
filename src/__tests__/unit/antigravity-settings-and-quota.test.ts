@@ -18,6 +18,7 @@ import {
 import { GET as getAntigravityStatus } from '@/app/api/antigravity/status/route';
 import {
   BUILTIN_RUNTIME_REGISTRATIONS,
+  __setRuntimeRolloutOverrideForTest,
   getRuntimeNoProjectionReason,
   requireRuntimeRegistration,
   runtimeProjectsCodePilotCapabilities,
@@ -147,6 +148,7 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
   const tempDirs: string[] = [];
 
   afterEach(async () => {
+    __setRuntimeRolloutOverrideForTest('antigravity_runtime', null);
     __setAntigravityUsageFetcherForTest(null);
     __resetObservedAntigravityTierForTest();
     if (savedDisabled === undefined) delete process.env.ANTIGRAVITY_DISABLED;
@@ -183,11 +185,17 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
       return { ok: false, reason: 'unavailable', snapshot: null };
     });
 
-    const res = await getAntigravityStatus(
-      new NextRequest('http://localhost:3000/api/antigravity/status?includeUsage=1'),
-    );
-    assert.equal(res.status, 404);
-    assert.equal(usageCalls, 0, 'rollout-disabled status endpoint must never invoke /usage or agy');
+    // Simulate rollout-disabled state via the test-only override hook.
+    __setRuntimeRolloutOverrideForTest('antigravity_runtime', false);
+    try {
+      const res = await getAntigravityStatus(
+        new NextRequest('http://localhost:3000/api/antigravity/status?includeUsage=1'),
+      );
+      assert.equal(res.status, 404);
+      assert.equal(usageCalls, 0, 'rollout-disabled status endpoint must never invoke /usage or agy');
+    } finally {
+      __setRuntimeRolloutOverrideForTest('antigravity_runtime', null);
+    }
   });
 
   it('never spawns real agy when ANTIGRAVITY_DISABLED=1 and returns not_installed + null tier/usage', async () => {
@@ -370,15 +378,15 @@ describe('Phase 5 — Contract-driven UI capabilities & compliance checks', () =
     assert.match(chatPageSrc, /currentProviderId === ['"]antigravity_account['"]/);
   });
 
-  it('Phase 6b: classifies win32/linux as beta platforms (never macOS), reads platform from server only, and keeps exposedInPicker false', () => {
+  it('Phase 6b: classifies win32/linux as beta platforms (never macOS), reads platform from server only, and exposes antigravity_runtime in picker', () => {
     assert.equal(isAntigravityBetaPlatform('win32'), true);
     assert.equal(isAntigravityBetaPlatform('linux'), true);
     assert.equal(isAntigravityBetaPlatform('darwin'), false);
     assert.equal(isAntigravityBetaPlatform(null), false);
     assert.equal(isAntigravityBetaPlatform(undefined), false);
 
-    // exposedInPicker must stay false until the user completes the macOS UI walkthrough.
-    assert.equal(requireRuntimeRegistration('antigravity_runtime').exposedInPicker, false);
+    // Phase 6b complete: exposed across all platforms after macOS UI walkthrough.
+    assert.equal(requireRuntimeRegistration('antigravity_runtime').exposedInPicker, true);
 
     // Server supplies platform; Antigravity UI & hook must never sniff navigator.
     const platformHookSrc = stripComments(readSrc('hooks/useAntigravityPlatform.ts'));
@@ -395,7 +403,9 @@ describe('Phase 5 — Contract-driven UI capabilities & compliance checks', () =
     ]) {
       const src = stripComments(readSrc(rel));
       assert.match(src, /useAntigravityPlatform/);
-      assert.match(src, /antigravityPlatform\.betaNotice/, `${rel} must render antigravityPlatform.betaNotice`);
+      assert.match(src, /antigravityPlatform\.betaShort/, `${rel} must render short beta pill`);
+      assert.match(src, /antigravityPlatform\.betaNotice/, `${rel} must surface antigravityPlatform.betaNotice`);
+      assert.doesNotMatch(src, /py-0\.2/, `${rel} must use standard Tailwind spacing instead of py-0.2`);
       assert.doesNotMatch(src, /navigator\.(?:platform|userAgent)/, `${rel} must not guess platform on client`);
     }
   });
