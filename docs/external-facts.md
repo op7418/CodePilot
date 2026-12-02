@@ -82,6 +82,15 @@
 - 实测 `agy acp --dangerously-skip-permissions`：写文件和跑命令不再发 `session/request_permission`；`session/new` 返回的模式仍是 `default`（参数不体现在模式里）；参数是进程级的；带参数进程与普通进程之间双向 `session/resume` 均已实测通过且上下文完整保留（2026-12-02）。`agy acp --help` 还列出面向内部的参数（`--cloud_code_endpoint`、`--override_user_agent_name`、`--use_stubby_auth`、`--gemini-dir` 等）；顶层有 `--settings`、`--mode`、`--sandbox`。
 - 未实测：未登录时的错误与 `authenticate` 流程、Windows / Linux、ACP elicitation、turn 进行中追加 prompt。完整记录和帧样本在 `docs/research/antigravity-acp-poc/`。
 
+### Antigravity CLI 安装位置（2026-12-02，读官方安装脚本 `antigravity.google/cli/install.sh` / `install.ps1` 与 antigravity.google/docs/install；未在 Windows / Linux 实机验证）
+
+- macOS / Linux：`curl -fsSL https://antigravity.google/cli/install.sh | bash`，默认装到 `~/.local/bin/agy`，`--dir` 可改。单个原生可执行文件；Linux 按 glibc / musl 分两种构建，x64 和 arm64 都有，Android（Termux）有单独构建。本机 macOS 实际位置与此一致。
+- Windows：`irm https://antigravity.google/cli/install.ps1 | iex`（另有 `install.cmd`），默认装到 `%LOCALAPPDATA%\agy\bin\agy.exe`，`--dir` 可改。是原生 `.exe`，不是 `.cmd` 包装。
+- 两个脚本最后都运行 `agy install` 配置 shell PATH；第三方实测（computingforgeeks，Ubuntu）称它只提示、没有自动加进 PATH。Windows 上新 PATH 要新开终端才生效。
+- 脚本写明 `agy` 在日常运行中后台自动更新。
+- 登录态存在系统钥匙串：macOS Keychain、Linux Secret Service（dbus）、Windows 凭据管理器（官方认证文档）。
+- 仅第三方说法、未核实：Windows 可用 `winget install Google.AntigravityCLI` 安装（安装位置不明）；CPU 不支持 AES 指令的虚拟机上 `agy` 会崩溃；没有 Homebrew formula 和 npm 包（`brew install --cask antigravity` 装的是桌面版）。
+
 ### 智谱 GLM Coding Plan（2026-08-26；标 08-14 的为当时快照）
 
 - 中国区只列 GLM-5.3 和 GLM-5.3-Flash，全套餐开放；旧 5.2 / 5.1 自动路由到 5.3，旧 5-Turbo / 4.7 路由到 5.3-Flash。
