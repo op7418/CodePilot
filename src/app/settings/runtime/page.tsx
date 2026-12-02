@@ -38,6 +38,7 @@ export default function SettingsRuntimePage() {
 
   return (
     <RuntimePanel
+      serverPlatform={process.platform}
       capabilityCells={{
         claude_code: matrix.claude_code,
         codepilot_runtime: matrix.codepilot_runtime,

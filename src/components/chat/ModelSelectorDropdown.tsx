@@ -18,6 +18,7 @@ import {
   AntigravityFirstUseDialog,
   hasAcknowledgedAntigravityNotice,
 } from '@/components/antigravity/AntigravityFirstUseDialog';
+import { useAntigravityPlatform } from '@/hooks/useAntigravityPlatform';
 import {
   MODEL_ROUTE_FAVORITES_KEY,
   modelRouteFavoriteIdentity,
@@ -170,6 +171,9 @@ export function ModelSelectorDropdown({
     [excludeHarnessProviders, providerGroups],
   );
   const { t } = useTranslation();
+  const { isBetaPlatform: antigravityBetaPlatform } = useAntigravityPlatform(
+    visibleRuntimeIds.includes('antigravity_runtime'),
+  );
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [lane, setLane] = useState<PickerLane>(runtimeApplied ?? RUNTIME_IDS[0]);
@@ -464,7 +468,9 @@ export function ModelSelectorDropdown({
                     disabled={runtimeChangeDisabled}
                     title={runtimeChangeDisabled
                       ? t('composer.runtimeLocked' as TranslationKey)
-                      : undefined}
+                      : runtimeId === 'antigravity_runtime' && antigravityBetaPlatform
+                        ? t('antigravityPlatform.betaNotice' as TranslationKey)
+                        : undefined}
                     onClick={() => handleRuntimeSelect(runtimeId)}
                     className={cn(
                       'flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50',
@@ -473,13 +479,26 @@ export function ModelSelectorDropdown({
                     aria-pressed={lane === runtimeId}
                   >
                     <RuntimeIcon runtime={runtimeId} size={16} />
-                    <span className="truncate">{t(runtimeTranslationKeys(runtimeId).label)}</span>
+                    <span className="min-w-0 flex-1 truncate">{t(runtimeTranslationKeys(runtimeId).label)}</span>
+                    {runtimeId === 'antigravity_runtime' && antigravityBetaPlatform && (
+                      <span className="shrink-0 rounded-full bg-status-warning-muted px-1.5 py-0.2 text-[9px] font-medium text-status-warning-foreground">
+                        {t('antigravityPlatform.betaShort' as TranslationKey)}
+                      </span>
+                    )}
                   </button>
                 )
               ))}
             </nav>
 
             <section className="min-w-0 p-3">
+              {lane === 'antigravity_runtime' && antigravityBetaPlatform && (
+                <div
+                  data-testid="antigravity-platform-beta-badge"
+                  className="mb-2.5 rounded-lg bg-status-warning-muted/60 px-2.5 py-1.5 text-[11px] font-medium text-status-warning-foreground"
+                >
+                  {t('antigravityPlatform.betaNotice' as TranslationKey)}
+                </div>
+              )}
               <div className="relative mb-3">
                 <MagnifyingGlass
                   size={15}

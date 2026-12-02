@@ -364,6 +364,8 @@ const en = {
   'antigravityNotice.body': 'When using Antigravity Runtime, conversation data is handled directly by your local agy CLI under Google Antigravity terms. The switch for model training use is managed in Antigravity’s own settings.',
   'antigravityNotice.confirm': 'Got it, continue',
   'antigravityNotice.cancel': 'Cancel',
+  'antigravityPlatform.betaShort': 'Beta',
+  'antigravityPlatform.betaNotice': 'Beta · Not yet fully verified on this platform',
   'composer.noProjectionTitle': 'CodePilot capabilities are unavailable on this runtime',
   'composer.noProjectionUnsupportedBadge': 'Not supported',
   'provider.imageServices': 'Image providers',

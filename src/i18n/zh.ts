@@ -351,6 +351,8 @@ const zh: Record<TranslationKey, string> = {
   'antigravityNotice.body': '使用 Antigravity 运行时时，对话数据由本机 agy 按 Google Antigravity 条款处理；是否用于模型训练的开关在 Antigravity 自己的设置里管理。',
   'antigravityNotice.confirm': '我知道了，继续',
   'antigravityNotice.cancel': '取消',
+  'antigravityPlatform.betaShort': '测试版',
+  'antigravityPlatform.betaNotice': '测试版 · 该平台尚未完整实测',
   'composer.noProjectionTitle': '当前运行时不注入 CodePilot 内置能力',
   'composer.noProjectionUnsupportedBadge': '不支持',
   'provider.imageServices': '图片服务商',

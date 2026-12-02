@@ -27,6 +27,7 @@ import {
   AntigravityFirstUseDialog,
   hasAcknowledgedAntigravityNotice,
 } from '@/components/antigravity/AntigravityFirstUseDialog';
+import { useAntigravityPlatform } from '@/hooks/useAntigravityPlatform';
 
 /**
  * Per-runtime i18n label keys. Single source of truth — adding a new
@@ -104,6 +105,10 @@ export function RuntimeSelector({
 }: RuntimeSelectorProps) {
   const { t } = useTranslation();
   const [pendingNoticeRuntime, setPendingNoticeRuntime] = useState<ChatRuntime | null>(null);
+  const visibleRuntimeIds = getPickerVisibleRuntimeIds();
+  const { isBetaPlatform: antigravityBetaPlatform } = useAntigravityPlatform(
+    visibleRuntimeIds.includes('antigravity_runtime'),
+  );
 
   // The label always reflects what would actually run. We previously
   // appended a "本会话已切换" sub-badge whenever `runtimePin` was non-
@@ -149,7 +154,7 @@ export function RuntimeSelector({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-[260px]">
-          {getPickerVisibleRuntimeIds().map((id) => (
+          {visibleRuntimeIds.map((id) => (
             <DropdownMenuItem
               key={id}
               onClick={() => handleSelectRuntime(id)}
@@ -157,7 +162,17 @@ export function RuntimeSelector({
             >
               <RuntimeIcon runtime={id} size={14} className="mt-0.5" />
               <div className="flex flex-col items-start gap-0.5 flex-1 min-w-0">
-                <span>{t(runtimeTranslationKeys(id).label)}</span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span>{t(runtimeTranslationKeys(id).label)}</span>
+                  {id === 'antigravity_runtime' && antigravityBetaPlatform && (
+                    <span
+                      data-testid="antigravity-platform-beta-badge"
+                      className="inline-flex items-center rounded-full bg-status-warning-muted px-1.5 py-0.2 text-[10px] font-medium text-status-warning-foreground"
+                    >
+                      {t('antigravityPlatform.betaNotice' as TranslationKey)}
+                    </span>
+                  )}
+                </div>
                 {/* Round 16: trimmed to one line. The description was
                     wrapping over 2-3 lines in zh and made the runtime
                     picker feel like a settings page. Active-state

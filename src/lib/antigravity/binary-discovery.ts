@@ -64,14 +64,30 @@ export function buildAntigravityLaunch(
   };
 }
 
+function readWindowsLocalAppData(
+  env: Readonly<Record<string, string | undefined>>,
+): string | null {
+  const direct = env.LOCALAPPDATA?.trim();
+  if (direct) return direct;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === 'localappdata' && typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
 /**
- * Cheap existence-only scan of `getExpandedPath()` for `agy` candidates.
+ * Cheap existence-only scan of `getExpandedPath()` for `agy` candidates, plus
+ * the official Windows `install.ps1` default `%LOCALAPPDATA%\agy\bin\agy.exe`
+ * fallback (checked AFTER PATH so user PATH entries always take precedence).
  * Does not spawn any subprocess.
  */
 export function collectAntigravityCandidatePaths(
   options: AntigravityDiscoveryOptions = {},
 ): string[] {
   const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
   const pathValue = options.pathValue ?? getExpandedPath();
   const exists = options.exists ?? defaultIsRegularFile;
   const pathJoin = platform === 'win32' ? win32Path.join : posixPath.join;
@@ -81,15 +97,27 @@ export function collectAntigravityCandidatePaths(
   const candidates: string[] = [];
   const seen = new Set<string>();
 
+  const consider = (candidate: string) => {
+    const key = platform === 'win32' ? candidate.toLowerCase() : candidate;
+    if (seen.has(key)) return;
+    if (exists(candidate)) {
+      seen.add(key);
+      candidates.push(candidate);
+    }
+  };
+
   for (const dir of pathValue.split(sep).filter(Boolean)) {
     for (const ext of exts) {
-      const candidate = pathJoin(dir, `agy${ext}`);
-      const key = platform === 'win32' ? candidate.toLowerCase() : candidate;
-      if (seen.has(key)) continue;
-      if (exists(candidate)) {
-        seen.add(key);
-        candidates.push(candidate);
-      }
+      consider(pathJoin(dir, `agy${ext}`));
+    }
+  }
+
+  // Official Windows installer (`install.ps1`) places native `agy.exe` at
+  // `%LOCALAPPDATA%\agy\bin\agy.exe`; check after PATH so PATH still wins.
+  if (platform === 'win32') {
+    const localAppData = readWindowsLocalAppData(env);
+    if (localAppData) {
+      consider(win32Path.join(localAppData, 'agy', 'bin', 'agy.exe'));
     }
   }
 

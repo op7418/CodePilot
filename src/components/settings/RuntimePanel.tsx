@@ -106,6 +106,7 @@ import {
   AntigravityFirstUseDialog,
   hasAcknowledgedAntigravityNotice,
 } from "@/components/antigravity/AntigravityFirstUseDialog";
+import { isAntigravityBetaPlatform } from "@/lib/antigravity/platform-support";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -254,6 +255,7 @@ function EnginePickerCard({
   statusKind,
   statusText,
   icon,
+  badge,
   trigger,
 }: {
   engine: AgentRuntime;
@@ -266,6 +268,7 @@ function EnginePickerCard({
   statusKind: "ok" | "warning";
   statusText: string;
   icon: React.ReactNode;
+  badge?: React.ReactNode;
   /** Phase 5e review round 7 (2026-05-18 user feedback) — the
    *  "view capabilities" trigger lives INSIDE the engine card. We
    *  accept it as a prop so the parent can stop event propagation
@@ -346,9 +349,12 @@ function EnginePickerCard({
       <div className="pr-8 flex items-start gap-2.5">
         <span className="shrink-0 mt-0.5">{icon}</span>
         <div className="min-w-0">
-          <h4 className={cn("text-sm font-semibold", selected ? "text-primary" : "text-foreground")}>
-            {title}
-          </h4>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h4 className={cn("text-sm font-semibold", selected ? "text-primary" : "text-foreground")}>
+              {title}
+            </h4>
+            {badge}
+          </div>
           <p className="text-sm text-muted-foreground mt-1.5">{tagline}</p>
         </div>
       </div>
@@ -409,6 +415,8 @@ const KNOWN_FIELDS = [
 ] as const;
 
 export interface RuntimePanelProps {
+  /** Server-provided Node `process.platform` so non-macOS beta badges never rely on browser guessing. */
+  readonly serverPlatform?: NodeJS.Platform;
   /** Phase 5e Phase 3 (2026-05-18) — server-derived capability matrix
    *  per Runtime. Server passes these in to avoid pulling the
    *  capability-contract → MCP factory chain (which has Node-only
@@ -424,7 +432,7 @@ export interface RuntimePanelProps {
 }
 
 export function RuntimePanel(props: RuntimePanelProps = {}) {
-  const { capabilityCells } = props;
+  const { serverPlatform, capabilityCells } = props;
   const { locale, t } = useTranslation();
   const isZh = locale === "zh";
   // Settings is route-level split — jumping to Models must router.push the
@@ -1370,6 +1378,16 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
               onSelect={() => handleRuntimeChange("antigravity_runtime")}
               title="Antigravity"
               icon={<Antigravity size={20} />}
+              badge={
+                isAntigravityBetaPlatform(antigravityStatus?.platform ?? serverPlatform) ? (
+                  <span
+                    data-testid="antigravity-platform-beta-badge"
+                    className="inline-flex items-center rounded-full bg-status-warning-muted px-2 py-0.5 text-[10px] font-medium text-status-warning-foreground"
+                  >
+                    {t("antigravityPlatform.betaNotice" as TranslationKey)}
+                  </span>
+                ) : undefined
+              }
               tagline={t("runtime.picker.antigravityTagline" as TranslationKey)}
               pitch={t("runtime.picker.antigravityPitch" as TranslationKey)}
               statusKind={

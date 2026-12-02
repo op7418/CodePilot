@@ -19,6 +19,7 @@ export interface AntigravityStatusResponse {
   readonly loginStatus: 'signed_in' | 'signed_out' | 'unknown';
   readonly tier: { readonly name: string; readonly id: string } | null;
   readonly usage: AntigravityUsageSnapshot | null;
+  readonly platform: NodeJS.Platform;
   readonly fetchedAt: number;
 }
 
@@ -108,6 +109,7 @@ export async function GET(request: NextRequest) {
     loginStatus,
     tier: tier ? { name: tier.name, id: tier.id } : null,
     usage,
+    platform: process.platform,
     fetchedAt: Date.now(),
   };
 

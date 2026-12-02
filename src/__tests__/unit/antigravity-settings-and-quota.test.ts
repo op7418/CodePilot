@@ -19,8 +19,10 @@ import { GET as getAntigravityStatus } from '@/app/api/antigravity/status/route'
 import {
   BUILTIN_RUNTIME_REGISTRATIONS,
   getRuntimeNoProjectionReason,
+  requireRuntimeRegistration,
   runtimeProjectsCodePilotCapabilities,
 } from '@/lib/runtime/runtime-catalog';
+import { isAntigravityBetaPlatform } from '@/lib/antigravity/platform-support';
 
 const SRC_ROOT = path.resolve(__dirname, '../..');
 const FIXTURE_PATH = path.resolve(
@@ -209,6 +211,7 @@ describe('Phase 5 — GET /api/antigravity/status & observed tier contract', () 
     assert.equal(body.loginStatus, 'signed_out');
     assert.equal(body.tier, null);
     assert.equal(body.usage, null);
+    assert.equal(body.platform, process.platform);
   });
 
   it('reports installed_idle path/version, null tier before any session, and tier only after ACP session reports one', async () => {
@@ -365,5 +368,35 @@ describe('Phase 5 — Contract-driven UI capabilities & compliance checks', () =
 
     const chatPageSrc = stripComments(readSrc('app/chat/page.tsx'));
     assert.match(chatPageSrc, /currentProviderId === ['"]antigravity_account['"]/);
+  });
+
+  it('Phase 6b: classifies win32/linux as beta platforms (never macOS), reads platform from server only, and keeps exposedInPicker false', () => {
+    assert.equal(isAntigravityBetaPlatform('win32'), true);
+    assert.equal(isAntigravityBetaPlatform('linux'), true);
+    assert.equal(isAntigravityBetaPlatform('darwin'), false);
+    assert.equal(isAntigravityBetaPlatform(null), false);
+    assert.equal(isAntigravityBetaPlatform(undefined), false);
+
+    // exposedInPicker must stay false until the user completes the macOS UI walkthrough.
+    assert.equal(requireRuntimeRegistration('antigravity_runtime').exposedInPicker, false);
+
+    // Server supplies platform; Antigravity UI & hook must never sniff navigator.
+    const platformHookSrc = stripComments(readSrc('hooks/useAntigravityPlatform.ts'));
+    assert.match(platformHookSrc, /\/api\/antigravity\/status/);
+    assert.doesNotMatch(platformHookSrc, /includeUsage|navigator\./);
+
+    const runtimePanelSrc = stripComments(readSrc('components/settings/RuntimePanel.tsx'));
+    assert.match(runtimePanelSrc, /isAntigravityBetaPlatform\(antigravityStatus\?\.platform \?\? serverPlatform\)/);
+    assert.match(runtimePanelSrc, /antigravityPlatform\.betaNotice/);
+
+    for (const rel of [
+      'components/chat/RuntimeSelector.tsx',
+      'components/chat/ModelSelectorDropdown.tsx',
+    ]) {
+      const src = stripComments(readSrc(rel));
+      assert.match(src, /useAntigravityPlatform/);
+      assert.match(src, /antigravityPlatform\.betaNotice/, `${rel} must render antigravityPlatform.betaNotice`);
+      assert.doesNotMatch(src, /navigator\.(?:platform|userAgent)/, `${rel} must not guess platform on client`);
+    }
   });
 });

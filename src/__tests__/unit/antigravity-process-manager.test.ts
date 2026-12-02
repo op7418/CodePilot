@@ -189,6 +189,53 @@ describe('Antigravity binary discovery and args allowlist', () => {
     assert.equal(cmdLaunch.args[0], '/d');
   });
 
+  it('Phase 6b: discovers Windows default %LOCALAPPDATA%\\agy\\bin\\agy.exe with ANTIGRAVITY_BIN > PATH > default priority and direct .exe launch', () => {
+    const localAppData = 'C:\\Users\\Alice\\AppData\\Local';
+    const defaultExe = 'C:\\Users\\Alice\\AppData\\Local\\agy\\bin\\agy.exe';
+    const pathExe = 'C:\\Tools\\bin\\agy.exe';
+    const envOverrideExe = 'D:\\Custom\\agy.exe';
+
+    // 1. Only in Windows default install directory (%LOCALAPPDATA%\agy\bin\agy.exe)
+    const fromDefault = findAntigravityBinary({
+      platform: 'win32',
+      env: { LOCALAPPDATA: localAppData },
+      pathValue: 'C:\\Windows\\System32;C:\\Tools\\bin',
+      exists: (p) => p === defaultExe,
+    });
+    assert.equal(fromDefault, defaultExe);
+
+    // 2. Present in BOTH PATH and default dir → PATH takes priority
+    const fromPath = findAntigravityBinary({
+      platform: 'win32',
+      env: { LOCALAPPDATA: localAppData },
+      pathValue: 'C:\\Windows\\System32;C:\\Tools\\bin',
+      exists: (p) => p === pathExe || p === defaultExe,
+    });
+    assert.equal(fromPath, pathExe);
+
+    // 3. ANTIGRAVITY_BIN set alongside PATH and default dir → ANTIGRAVITY_BIN wins
+    const fromEnv = findAntigravityBinary({
+      platform: 'win32',
+      env: { LOCALAPPDATA: localAppData, ANTIGRAVITY_BIN: envOverrideExe },
+      pathValue: 'C:\\Tools\\bin',
+      exists: (p) => p === envOverrideExe || p === pathExe || p === defaultExe,
+    });
+    assert.equal(fromEnv, envOverrideExe);
+
+    // 4. Native Windows `.exe` launches directly (never via cmd.exe)
+    const exeLaunch = buildAntigravityLaunch(
+      defaultExe,
+      ANTIGRAVITY_ALLOWED_ARGS.acpPlain,
+      'win32',
+      'C:\\Windows\\System32\\cmd.exe',
+    );
+    assert.deepEqual(exeLaunch, {
+      command: defaultExe,
+      args: ['acp'],
+    });
+    assert.equal(exeLaunch.windowsVerbatimArguments, undefined);
+  });
+
   it('exposes the exact compliance allowlist for agy invocations', () => {
     assert.deepEqual(getAntigravityAcpArgs('plain'), ['acp']);
     assert.deepEqual(getAntigravityAcpArgs('skip_permissions'), [
