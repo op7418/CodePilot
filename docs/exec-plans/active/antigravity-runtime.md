@@ -233,7 +233,7 @@
 - [ ] 定时任务的会话归属 Antigravity 时，到点后通过同一个 ACP 客户端发 `session/prompt`，内容是用户写的任务提示词原文。有已存的 `sessionId` 就 `session/resume`，否则 `session/new`。
 - [ ] 任务本身只能由用户在 CodePilot 界面里创建。Antigravity 会话里没有 CodePilot 的任务工具，模型不能自己建任务。
 - [ ] 无人值守时没有人点权限。规则：到达 CodePilot 的权限请求一律回「拒绝一次」并记进任务运行记录，不代答允许。想让任务不被打断，用户在创建任务时选「替我审批」或「完全访问」，由 `agy` 自己放行。创建任务的界面要把这一点讲明白。
-- [ ] `provider-call-policy.ts` 现在规定后台和定时调用不得使用「仅限交互」的套餐。先确认 `antigravity_account` 在这套分类里怎么归类：条款原文允许 headless，Google 员工的论坛说法偏向「单用户交互式开发」。把结论和依据记在这里再写代码；拿不准就先不发布这个阶段。
+- [x] 后台调用归类（用户决定，2026-12-02）：不在 `provider-call-policy.ts` 里为 `antigravity_account` 加规则。它是没有服务商预设的虚拟服务商，按现有代码归为 `general`，服务商这一层本来就不拦它。Antigravity 能进哪些场景只由 `runtime-catalog.ts` 的 `allowedCallScenes` 决定，不另设第二个来源。Phase 7 只在 `allowedCallScenes` 里加 `scheduled_task`；`assistant_heartbeat` 和其他后台场景不加（U4），并补一条测试断言心跳任务仍被拒绝。依据：条款原文允许 headless；论坛里偏向交互式的说法由「每次到点只发一个 turn、不代答允许」来约束。
 - [ ] 任务运行沿用现有的行锁和并发上限，不为 Antigravity 另开通道。每次到点只发一个 turn，不在 CodePilot 这边循环追问。
 - [ ] `agy` 不可用或未登录时任务记为失败并写明原因，不换运行时重跑。
 - [ ] contract test：用样本回放「定时触发 → 权限请求 → 自动拒绝 → turn 结束」；真实 smoke 跑一次到点执行并记入下表。
