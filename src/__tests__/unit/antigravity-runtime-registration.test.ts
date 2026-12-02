@@ -227,7 +227,7 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     }
   });
 
-  it('parses cli-models.tsv fixture, drops all non-gemini models (U2), and folds thought variants into canonical base models', () => {
+  it('parses cli-models.tsv fixture, drops all non-gemini models (U2), and folds explicit thought variants into canonical base models', () => {
     const tsv = fs.readFileSync(path.join(FIXTURE_DIR, 'cli-models.tsv'), 'utf8');
     const parsed = parseAntigravityModelsOutput(tsv);
     assert.deepEqual(
@@ -244,8 +244,48 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     assert.equal(parsed.find((m) => m.modelId === 'gemini-4-neon')?.name, 'Gemini 4 Neon');
     assert.ok(parsed.every((m) => m.modelId.startsWith('gemini-')));
     assert.equal(parsed.some((m) => m.modelId.includes('claude')), false);
-    // Does NOT infer thought_level from model names in `agy models` output.
-    assert.ok(parsed.every((m) => m.supportedThoughtLevels === undefined));
+    // Preserves ONLY the exact variant thought levels enumerated by `agy models`,
+    // ordered canonically; bare models without variants stay undefined.
+    assert.deepEqual(
+      parsed.find((m) => m.modelId === 'gemini-4-neon')?.supportedThoughtLevels,
+      ['low', 'medium', 'high', 'xhigh'],
+    );
+    assert.deepEqual(
+      parsed.find((m) => m.modelId === 'gemini-4-carbon')?.supportedThoughtLevels,
+      ['low', 'medium', 'high'],
+    );
+    assert.deepEqual(
+      parsed.find((m) => m.modelId === 'gemini-4-hydrogen')?.supportedThoughtLevels,
+      ['low', 'medium', 'high', 'xhigh'],
+    );
+    assert.equal(
+      parsed.find((m) => m.modelId === 'gemini-pro-orchestrator-neon')?.supportedThoughtLevels,
+      undefined,
+    );
+    assert.equal(
+      parsed.find((m) => m.modelId === 'gemini-pro-orchestrator')?.supportedThoughtLevels,
+      undefined,
+    );
+    assert.equal(
+      parsed.find((m) => m.modelId === 'gemini-pro-orchestrator-argon')?.supportedThoughtLevels,
+      undefined,
+    );
+
+    // Counter-example: a model enumerating ONLY low/high variants must NOT
+    // synthesize medium or xhigh; a bare model without variants stays undefined.
+    const sparseParsed = parseAntigravityModelsOutput([
+      'gemini-4-sparse-high\tGemini 4 Sparse (High)',
+      'gemini-4-sparse-low\tGemini 4 Sparse (Low)',
+      'gemini-4-bare\tGemini 4 Bare',
+    ].join('\n'));
+    const sparse = sparseParsed.find((m) => m.modelId === 'gemini-4-sparse');
+    assert.deepEqual(sparse?.supportedThoughtLevels, ['low', 'high']);
+    assert.equal(sparse?.supportedThoughtLevels?.includes('medium'), false);
+    assert.equal(sparse?.supportedThoughtLevels?.includes('xhigh'), false);
+    assert.equal(
+      sparseParsed.find((m) => m.modelId === 'gemini-4-bare')?.supportedThoughtLevels,
+      undefined,
+    );
   });
 
   it('filters Claude models out of handshake.ndjson session/new and binds thought_level strictly to active configOptions', () => {
@@ -312,7 +352,18 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     const catalogModels = await listAntigravityModels();
     assert.equal(cliCalls, 1);
     assert.equal(catalogModels.length, 6);
-    assert.ok(catalogModels.every((m) => m.supportedThoughtLevels === undefined));
+    assert.deepEqual(
+      catalogModels.find((m) => m.modelId === 'gemini-4-neon')?.supportedThoughtLevels,
+      ['low', 'medium', 'high', 'xhigh'],
+    );
+    assert.deepEqual(
+      catalogModels.find((m) => m.modelId === 'gemini-4-carbon')?.supportedThoughtLevels,
+      ['low', 'medium', 'high'],
+    );
+    assert.equal(
+      catalogModels.find((m) => m.modelId === 'gemini-pro-orchestrator')?.supportedThoughtLevels,
+      undefined,
+    );
 
     // Explicit clear & TTL expiration drop the per-session snapshot.
     clearAntigravitySessionConfigOptions('session-a');

@@ -15,8 +15,10 @@
  * any other non-Gemini prefixes are filtered out in BOTH model listing and
  * server-side route validation.
  *
- * Policy (Phase 2 #9): `thought_level` options come strictly from the active
- * `configOptions` returned by `agy`, never inferred from model names.
+ * Policy (Phase 2 #9): `thought_level` options come strictly from `agy`'s own
+ * responses (`configOptions.thought_level` for active sessions, or the explicit
+ * `<base>-<thought_level>` variant rows emitted by `agy models`), never guessed
+ * from bare model names.
  */
 
 import { spawn } from 'node:child_process';
@@ -31,17 +33,19 @@ export const ANTIGRAVITY_ACCOUNT_PROVIDER_ID = 'antigravity_account' as const;
 const ANTIGRAVITY_MODEL_PREFIX = 'gemini-';
 
 /**
+ * Canonical ascending order for `thought_level` options returned by `agy`.
+ */
+const ANTIGRAVITY_THOUGHT_LEVEL_ORDER = ['low', 'medium', 'high', 'xhigh'] as const;
+
+/**
  * Known `thought_level` suffixes that `agy models` / `availableModels` append
  * to base model IDs (e.g. `gemini-4-neon-low` -> `gemini-4-neon` + `low`).
  * Never used to guess unavailable thought levels for a model; used strictly to
- * split/match variant IDs against base model IDs from `configOptions`.
+ * split/match explicit variant IDs emitted by `agy`.
  */
-export const ANTIGRAVITY_VARIANT_THOUGHT_SUFFIXES: ReadonlySet<string> = new Set([
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-]);
+export const ANTIGRAVITY_VARIANT_THOUGHT_SUFFIXES: ReadonlySet<string> = new Set(
+  ANTIGRAVITY_THOUGHT_LEVEL_ORDER,
+);
 
 export interface ParsedAntigravityModelSelection {
   readonly requestedModelId: string;
@@ -193,21 +197,68 @@ function stripVariantLabelSuffix(label: string, suffix: string): string {
   return label.replace(new RegExp(`\\s*\\((?:${escaped}|extra)\\)\\s*$`, 'i'), '').trim() || label;
 }
 
+function sortObservedThoughtLevels(levels: ReadonlySet<string>): string[] {
+  const ordered: string[] = [];
+  for (const level of ANTIGRAVITY_THOUGHT_LEVEL_ORDER) {
+    if (levels.has(level)) ordered.push(level);
+  }
+  for (const level of levels) {
+    if (!ordered.includes(level)) ordered.push(level);
+  }
+  return ordered;
+}
+
+function foldAntigravityVariantModels(
+  rawEntries: ReadonlyArray<{ readonly id: string; readonly label: string }>,
+): AntigravityDiscoveredModel[] {
+  const grouped = new Map<string, { name: string; thoughtLevels: Set<string> }>();
+
+  for (const { id, label } of rawEntries) {
+    if (!isAllowedAntigravityModelId(id)) continue;
+
+    const parsed = parseAntigravityModelSelection(id);
+    const canonicalId = parsed.baseModelId;
+    let entry = grouped.get(canonicalId);
+    if (!entry) {
+      const canonicalName = parsed.variantThoughtLevel
+        ? stripVariantLabelSuffix(label || canonicalId, parsed.variantThoughtLevel)
+        : (label || canonicalId);
+      entry = { name: canonicalName, thoughtLevels: new Set<string>() };
+      grouped.set(canonicalId, entry);
+    }
+    if (parsed.variantThoughtLevel) {
+      entry.thoughtLevels.add(parsed.variantThoughtLevel);
+    }
+  }
+
+  const models: AntigravityDiscoveredModel[] = [];
+  for (const [modelId, entry] of grouped) {
+    models.push({
+      modelId,
+      name: entry.name,
+      ...(entry.thoughtLevels.size > 0
+        ? { supportedThoughtLevels: sortObservedThoughtLevels(entry.thoughtLevels) }
+        : {}),
+    });
+  }
+  return models;
+}
+
 /**
  * Parse `agy models` output (piped TSV `<id>\t<Display Name>` or TTY space-
  * padded columns), apply the strict `gemini-` prefix filter (U2), and fold
- * thought-level variant rows (`gemini-4-neon-low/medium/high/xhigh`) into
- * canonical base model entries (`gemini-4-neon`) matching `configOptions`.
+ * explicit thought-level variant rows (`gemini-4-neon-low/medium/high/xhigh`)
+ * into canonical base model entries (`gemini-4-neon`) matching `configOptions`.
  *
  * Folding eliminates dual conflicting controls between model variant IDs and
  * the effort selector: models are selected by base ID, and thinking effort is
  * controlled solely via `session/set_config_option("thought_level", ...)`.
- * `supportedThoughtLevels` remains undefined here until an ACP session returns
- * authoritative `configOptions`.
+ * Each folded base model preserves ONLY the exact `supportedThoughtLevels`
+ * actually enumerated by `agy models` for that model (bare models without
+ * variant rows keep `supportedThoughtLevels: undefined`).
  */
 export function parseAntigravityModelsOutput(stdout: string): AntigravityDiscoveredModel[] {
-  const models: AntigravityDiscoveredModel[] = [];
-  const seen = new Set<string>();
+  const rawEntries: Array<{ id: string; label: string }> = [];
 
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -226,20 +277,10 @@ export function parseAntigravityModelsOutput(stdout: string): AntigravityDiscove
       label = cols.slice(1).join(' ').trim();
     }
 
-    if (!isAllowedAntigravityModelId(id)) continue;
-
-    const parsed = parseAntigravityModelSelection(id);
-    const canonicalId = parsed.baseModelId;
-    if (seen.has(canonicalId)) continue;
-    seen.add(canonicalId);
-
-    const canonicalName = parsed.variantThoughtLevel
-      ? stripVariantLabelSuffix(label || canonicalId, parsed.variantThoughtLevel)
-      : (label || canonicalId);
-    models.push({ modelId: canonicalId, name: canonicalName });
+    rawEntries.push({ id, label });
   }
 
-  return models;
+  return foldAntigravityVariantModels(rawEntries);
 }
 
 /**
@@ -309,20 +350,9 @@ export function extractAntigravityModelsFromSessionOpen(
   const fromConfig = extractAntigravityModelsFromConfigOptions(open.configOptions);
   if (fromConfig.length > 0) return fromConfig;
   const rawModels: readonly AcpModelOption[] = open.models?.availableModels ?? [];
-  const out: AntigravityDiscoveredModel[] = [];
-  const seen = new Set<string>();
-  for (const m of rawModels) {
-    if (!isAllowedAntigravityModelId(m.modelId)) continue;
-    const parsed = parseAntigravityModelSelection(m.modelId);
-    const canonicalId = parsed.baseModelId;
-    if (seen.has(canonicalId)) continue;
-    seen.add(canonicalId);
-    const canonicalName = parsed.variantThoughtLevel
-      ? stripVariantLabelSuffix(m.name || canonicalId, parsed.variantThoughtLevel)
-      : (m.name || canonicalId);
-    out.push({ modelId: canonicalId, name: canonicalName });
-  }
-  return out;
+  return foldAntigravityVariantModels(
+    rawModels.map((m) => ({ id: m.modelId, label: m.name || m.modelId })),
+  );
 }
 
 // ── In-process cache + bounded `agy models` CLI runner ──────────────

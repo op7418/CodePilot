@@ -127,7 +127,7 @@
 - [x] 模型过滤（U2）：只放行 id 以 `gemini-` 开头的条目，过滤放在服务端路由校验和模型列表两处，不只在界面上隐藏。测试用握手样本断言 Claude 两个模型不出现、手工指定 Claude 模型 id 的路由被拒绝。
 - [x] 模型列表来源：有会话时用 `session/new` / `session/resume` 返回的 `configOptions`；还没有会话时用 `agy models`。已采 `agy models` 输出样本（`fixtures/cli-models.tsv`），非 TTY stdout 为稳定两列 TSV（`<modelId>\t<Display Name>`），不写死模型表。
 - [x] 确认空会话会不会留在用户的 Antigravity 历史里：已实测（2026-12-02）仅调用 `session/new` 不发 `session/prompt` **会**持久化进 `agy conversations list`（实测后已清理），因此绝不为获取模型列表创建空会话，无会话时仅通过 `agy models` 获取。
-- [x] `thought_level` 的可选项跟随当前模型的 `configOptions`，不按模型名推断。
+- [x] `thought_level` 的可选项跟随当前模型的 `configOptions`，不按模型名推断。（2026-12-02 变更：用户 macOS 界面实测发现 `/api/providers/models` 在首轮会话前和切换其他模型时拿不到 `configOptions`，导致 Composer 无法显示思考强度选择器；改为折叠 `agy models` 显式列出的 `<base>-<thought_level>` 变体行时，仅保留 CLI 实际列出的档位作为 `supportedThoughtLevels`，无变体行的模型仍为 `undefined`，不凭空补全未列出的档位；活跃会话的 `configOptions.thought_level` 仍优先。）
 - [x] `capability-contract.ts` 现在规定 `status: 'live'` 的能力不允许任何运行时是 `unsupported`。Antigravity 对全部 CodePilot 能力都是「按条款不注入」，已按「仅约束声明了 `projectionModes` 的运行时」重构共享契约并单独提交（`7aafd99e`）；Antigravity 的 `projectionModes` 为空数组，能力矩阵与扩展矩阵统一输出固定 `noProjectionReason`。
 
 ### Phase 3 — 事件映射与权限
