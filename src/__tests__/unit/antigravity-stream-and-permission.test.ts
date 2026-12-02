@@ -44,9 +44,14 @@ import {
 } from '@/lib/antigravity/permission-mode';
 import {
   ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+  getAntigravitySessionConfigOptions,
   invalidateAntigravityModelsCache,
   parseAntigravityModelSelection,
 } from '@/lib/antigravity/models';
+import { createModel, getNativeTransportAvailability } from '@/lib/ai-provider';
+import { toAiSdkConfig } from '@/lib/provider-resolver';
+import { ProviderTransportError } from '@/lib/provider-transport-error';
+import { inferTransport } from '@/lib/provider-transport';
 import { filterSupportedAcpPermissionOptions } from '@/lib/antigravity/permission-options';
 import {
   createAntigravityRuntime,
@@ -758,8 +763,8 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
     assert.equal(liveSessions.get(chatSession.id)?.acpSessionId, 'acp-new-proc-2');
   });
 
-  it('applies variant model selection (e.g. gemini-4-neon-low when base is gemini-4-neon/high) and fails fast when cwd is missing', async () => {
-    const chatSession = createSession(undefined, 'gemini-4-neon-low', '', '/tmp', 'code');
+  it('unifies model + effort via set_config_option, refreshes configOptions synchronously, clears stale cache on set_model fallback, and fails fast when cwd is missing', async () => {
+    const chatSession = createSession(undefined, 'gemini-4-neon', '', '/tmp', 'code');
     createdSessionIds.push(chatSession.id);
 
     const handshake = loadFixture('handshake.ndjson');
@@ -782,6 +787,7 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
       },
     );
 
+    let currentConfig = structuredClone(openResult.configOptions!);
     const transport = new ScriptedAcpTransport();
     const client = new AntigravityAcpClient(transport, { version: '0.69.0', requestTimeoutMs: 5_000 });
     transport.setOnSend((msg) => {
@@ -803,6 +809,20 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
         queueMicrotask(() => transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: openResult }));
         return;
       }
+      if (msg.method === 'session/set_config_option') {
+        const { configId, value } = msg.params as { configId: string; value: string };
+        currentConfig = currentConfig.map((opt) =>
+          opt.id === configId ? { ...opt, currentValue: value } : opt,
+        );
+        queueMicrotask(() =>
+          transport.emitFromAgent({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { configOptions: structuredClone(currentConfig) },
+          }),
+        );
+        return;
+      }
       if (msg.method === 'session/set_model') {
         queueMicrotask(() => transport.emitFromAgent({ jsonrpc: '2.0', id: msg.id, result: {} }));
         return;
@@ -815,10 +835,11 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
     });
     await client.initialize();
 
+    const liveSessions = new Map<string, AntigravityLiveSessionState>();
     const runtime = createAntigravityRuntime({
       getClient: async () => client,
       isAvailable: () => true,
-      liveSessions: new Map(),
+      liveSessions,
     });
 
     // Missing workingDirectory must fail closed instead of falling back to process.cwd().
@@ -835,7 +856,7 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
     assert.ok(noCwdEvents.some((e) => e.type === 'error' && e.data.includes('工作目录')));
     assert.equal(transport.sent.some((f) => f.method === 'session/new'), false);
 
-    // Valid cwd with variant `gemini-4-neon-low` MUST call `session/set_model` even though default base is `gemini-4-neon` (high).
+    // 1. Legacy variant `gemini-4-neon-low` uses set_config_option('thought_level', 'low') and refreshes configOptions.
     await readAllSseEvents(
       runtime.stream({
         prompt: 'hello low',
@@ -846,9 +867,94 @@ describe('Phase 3 — AntigravityRuntime end-to-end streaming, permissions, titl
         workingDirectory: '/tmp',
       }),
     );
+    const setConfigCalls1 = transport.sent.filter((f) => f.method === 'session/set_config_option');
+    assert.equal(setConfigCalls1.length, 1);
+    assert.deepEqual(setConfigCalls1[0].params, {
+      sessionId: openResult.sessionId,
+      configId: 'thought_level',
+      value: 'low',
+    });
+    assert.equal(
+      liveSessions.get(chatSession.id)?.configOptions.find((o) => o.id === 'thought_level')?.currentValue,
+      'low',
+    );
+    assert.equal(transport.sent.some((f) => f.method === 'session/set_model'), false);
+
+    // 2. Explicit composer `effort: 'high'` takes precedence over legacy variant suffix `gemini-4-neon-low` (no dual-control fight).
+    await readAllSseEvents(
+      runtime.stream({
+        prompt: 'override to high',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon-low',
+        effort: 'high',
+        workingDirectory: '/tmp',
+      }),
+    );
+    const setConfigCalls2 = transport.sent.filter((f) => f.method === 'session/set_config_option');
+    assert.equal(setConfigCalls2.length, 2);
+    assert.deepEqual(setConfigCalls2[1].params, {
+      sessionId: openResult.sessionId,
+      configId: 'thought_level',
+      value: 'high',
+    });
+    assert.equal(
+      liveSessions.get(chatSession.id)?.configOptions.find((o) => o.id === 'thought_level')?.currentValue,
+      'high',
+    );
+
+    // 3. Switching to a model outside configOptions falls back to session/set_model and clears stale configOptions.
+    await readAllSseEvents(
+      runtime.stream({
+        prompt: 'fallback model',
+        callScene: 'interactive_chat',
+        sessionId: chatSession.id,
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-9-experimental',
+        workingDirectory: '/tmp',
+      }),
+    );
     const setModelFrame = transport.sent.find((f) => f.method === 'session/set_model');
-    assert.ok(setModelFrame, 'variant gemini-4-neon-low must invoke session/set_model instead of being skipped');
-    assert.equal((setModelFrame.params as { modelId: string }).modelId, 'gemini-4-neon-low');
+    assert.ok(setModelFrame);
+    assert.equal((setModelFrame.params as { modelId: string }).modelId, 'gemini-9-experimental');
+    assert.deepEqual(liveSessions.get(chatSession.id)?.configOptions, []);
+    assert.equal(getAntigravitySessionConfigOptions(chatSession.id), null);
+  });
+
+  it('rejects _antigravityAccount virtual provider in native HTTP transport builders (fail-closed)', () => {
+    const resolved = resolveChatMessageRoute(
+      {
+        provider_id: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        model: 'gemini-4-neon',
+        requestProviderId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        requestModel: 'gemini-4-neon',
+      },
+      'antigravity_runtime',
+    );
+    assert.ok(resolved);
+    const availability = getNativeTransportAvailability(
+      resolved,
+      toAiSdkConfig(resolved, 'gemini-4-neon'),
+    );
+    assert.equal(availability.available, false);
+    if (!availability.available) {
+      assert.equal(availability.code, 'PROVIDER_TRANSPORT_UNSUPPORTED');
+    }
+    assert.throws(
+      () => inferTransport(resolved),
+      /Antigravity Account runs strictly via Antigravity ACP runtime/,
+    );
+    assert.throws(
+      () =>
+        createModel({
+          callScene: 'interactive_chat',
+          resolvedProvider: resolved,
+          model: 'gemini-4-neon',
+        }),
+      (err: unknown) =>
+        err instanceof ProviderTransportError && err.code === 'PROVIDER_TRANSPORT_UNSUPPORTED',
+    );
   });
 
   it('hides unsupported ACP permission option kinds (e.g. allow_always) instead of mapping them to deny', () => {

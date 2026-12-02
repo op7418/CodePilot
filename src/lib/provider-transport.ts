@@ -36,7 +36,12 @@ export function detectTransport(opts: {
   return { transport, resolved };
 }
 
-function inferTransport(resolved: ResolvedProvider): TransportCapability {
+export function inferTransport(resolved: ResolvedProvider): TransportCapability {
+  if (resolved._antigravityAccount) {
+    throw new Error(
+      'Antigravity Account runs strictly via Antigravity ACP runtime and must never build an HTTP provider transport.',
+    );
+  }
   const protocol = resolved.protocol;
 
   // Cloud-managed providers have their own transport

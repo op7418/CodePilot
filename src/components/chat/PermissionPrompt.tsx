@@ -530,46 +530,58 @@ export function PermissionPrompt({
 
           <ConfirmationRequest>
             <ConfirmationActions>
-              {(() => {
-                const supportedAcpOptions = filterSupportedAcpPermissionOptions(
-                  pendingPermission.acpOptions,
-                );
-                if (supportedAcpOptions.length > 0) {
-                  return supportedAcpOptions.map((opt) => (
-                    <ConfirmationAction
-                      key={opt.optionId}
-                      variant="outline"
-                      onClick={() => onPermissionResponse(opt.decision)}
-                    >
-                      {opt.name}
-                    </ConfirmationAction>
-                  ));
-                }
-                return (
-                  <>
+              {pendingPermission.acpOptions !== undefined ? (
+                (() => {
+                  const supportedAcpOptions = filterSupportedAcpPermissionOptions(
+                    pendingPermission.acpOptions,
+                  );
+                  if (supportedAcpOptions.length > 0) {
+                    return supportedAcpOptions.map((opt) => (
+                      <ConfirmationAction
+                        key={opt.optionId}
+                        variant="outline"
+                        onClick={() => onPermissionResponse(opt.decision)}
+                      >
+                        {opt.name}
+                      </ConfirmationAction>
+                    ));
+                  }
+                  // When an ACP request carries no supported options (e.g. all
+                  // options were unknown kinds), stay strictly fail-closed:
+                  // render ONLY Deny, never a misleading Allow Once button.
+                  return (
                     <ConfirmationAction
                       variant="outline"
                       onClick={() => onPermissionResponse('deny')}
                     >
                       Deny
                     </ConfirmationAction>
+                  );
+                })()
+              ) : (
+                <>
+                  <ConfirmationAction
+                    variant="outline"
+                    onClick={() => onPermissionResponse('deny')}
+                  >
+                    Deny
+                  </ConfirmationAction>
+                  <ConfirmationAction
+                    variant="outline"
+                    onClick={() => onPermissionResponse('allow')}
+                  >
+                    Allow Once
+                  </ConfirmationAction>
+                  {pendingPermission.suggestions && pendingPermission.suggestions.length > 0 && (
                     <ConfirmationAction
-                      variant="outline"
-                      onClick={() => onPermissionResponse('allow')}
+                      variant="default"
+                      onClick={() => onPermissionResponse('allow_session')}
                     >
-                      Allow Once
+                      {t('streaming.allowForSession')}
                     </ConfirmationAction>
-                    {pendingPermission.suggestions && pendingPermission.suggestions.length > 0 && (
-                      <ConfirmationAction
-                        variant="default"
-                        onClick={() => onPermissionResponse('allow_session')}
-                      >
-                        {t('streaming.allowForSession')}
-                      </ConfirmationAction>
-                    )}
-                  </>
-                );
-              })()}
+                  )}
+                </>
+              )}
             </ConfirmationActions>
           </ConfirmationRequest>
 

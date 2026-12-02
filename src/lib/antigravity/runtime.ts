@@ -148,6 +148,7 @@ async function syncModelAndEffortIfNeeded(args: {
   let configOptions = args.currentConfigOptions;
   let currentModelId = args.currentModelId;
   const requestedModel = args.requestedModel?.trim();
+  let variantEffortFromLegacyId: string | undefined;
 
   if (requestedModel) {
     if (!isAllowedAntigravityModelId(requestedModel)) {
@@ -155,66 +156,59 @@ async function syncModelAndEffortIfNeeded(args: {
     }
 
     const parsed = parseAntigravityModelSelection(requestedModel, configOptions);
+    variantEffortFromLegacyId = parsed.variantThoughtLevel;
     const modelOption = configOptions.find((o) => o.id === 'model' || o.category === 'model');
-    const thoughtOption = configOptions.find(
-      (o) => o.id === 'thought_level' || o.category === 'thought_level',
-    );
     const currentBaseModel = modelOption?.currentValue;
-    const currentThought = thoughtOption?.currentValue;
+    const baseOptionExists = Boolean(
+      modelOption?.options.some((opt) => opt.value === parsed.baseModelId),
+    );
 
-    if (parsed.isExactBaseModel) {
-      const baseOptionExists = Boolean(
-        modelOption?.options.some((opt) => opt.value === parsed.baseModelId),
-      );
-      if (baseOptionExists) {
-        if (currentBaseModel !== parsed.baseModelId) {
-          const res = await args.client.setConfigOption(
-            args.acpSessionId,
-            'model',
-            parsed.baseModelId,
-          );
-          if (Array.isArray(res.configOptions) && res.configOptions.length > 0) {
-            configOptions = res.configOptions;
-            recordAntigravitySessionConfigOptions(args.chatSessionId, configOptions);
-          }
-          currentModelId = parsed.baseModelId;
-        }
-      } else if (currentModelId !== requestedModel) {
-        await args.client.setModel(args.acpSessionId, requestedModel);
-        currentModelId = requestedModel;
-      }
-    } else {
-      // Variant model ID (e.g. `gemini-4-neon-low` from `agy models`):
-      // Switch whenever EITHER the base model OR the thought_level differs
-      // (never skip just because the base model prefix matches).
-      const alreadyAtVariant =
-        (currentModelId !== null && currentModelId === requestedModel)
-        || (
-          currentBaseModel === parsed.baseModelId
-          && parsed.variantThoughtLevel !== undefined
-          && currentThought === parsed.variantThoughtLevel
+    if (baseOptionExists) {
+      // Preferred path: switch base model via `session/set_config_option` so
+      // `agy` returns fresh `configOptions` synchronously (never stale).
+      if (currentBaseModel !== parsed.baseModelId) {
+        const res = await args.client.setConfigOption(
+          args.acpSessionId,
+          'model',
+          parsed.baseModelId,
         );
-      if (!alreadyAtVariant) {
-        await args.client.setModel(args.acpSessionId, requestedModel);
-        currentModelId = requestedModel;
+        if (Array.isArray(res.configOptions) && res.configOptions.length > 0) {
+          configOptions = res.configOptions;
+          recordAntigravitySessionConfigOptions(args.chatSessionId, configOptions);
+        } else {
+          // Unknown post-switch options — clear stale cache rather than guessing.
+          configOptions = [];
+          clearAntigravitySessionConfigOptions(args.chatSessionId);
+        }
       }
+      currentModelId = parsed.baseModelId;
+    } else if (currentModelId !== requestedModel) {
+      // Fallback when session did not advertise `configOptions` (or model is
+      // outside the cached list): `session/set_model` returns void, so mark
+      // `configOptions` empty/unknown rather than keeping stale thought levels.
+      await args.client.setModel(args.acpSessionId, requestedModel);
+      currentModelId = requestedModel;
+      configOptions = [];
+      clearAntigravitySessionConfigOptions(args.chatSessionId);
     }
   }
 
-  const requestedEffort = args.requestedEffort?.trim();
-  if (requestedEffort && configOptions.length > 0) {
+  // Explicit `effort` from the composer always takes precedence over any
+  // legacy variant suffix (e.g. `gemini-4-neon-low` + explicit `effort: 'high'`).
+  const targetEffort = args.requestedEffort?.trim() || variantEffortFromLegacyId;
+  if (targetEffort && configOptions.length > 0) {
     const activeModel = getCurrentConfigValue(configOptions, 'model');
     if (activeModel) {
       const thought = getAntigravityThoughtLevelsForModel(configOptions, activeModel);
       if (
         thought
-        && thought.levels.includes(requestedEffort)
-        && thought.currentValue !== requestedEffort
+        && thought.levels.includes(targetEffort)
+        && thought.currentValue !== targetEffort
       ) {
         const res = await args.client.setConfigOption(
           args.acpSessionId,
           'thought_level',
-          requestedEffort,
+          targetEffort,
         );
         if (Array.isArray(res.configOptions) && res.configOptions.length > 0) {
           configOptions = res.configOptions;

@@ -227,15 +227,22 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     }
   });
 
-  it('parses cli-models.tsv fixture and drops all non-gemini models (U2)', () => {
+  it('parses cli-models.tsv fixture, drops all non-gemini models (U2), and folds thought variants into canonical base models', () => {
     const tsv = fs.readFileSync(path.join(FIXTURE_DIR, 'cli-models.tsv'), 'utf8');
     const parsed = parseAntigravityModelsOutput(tsv);
-    assert.equal(parsed.length, 14);
+    assert.deepEqual(
+      parsed.map((m) => m.modelId),
+      [
+        'gemini-4-neon',
+        'gemini-4-carbon',
+        'gemini-4-hydrogen',
+        'gemini-pro-orchestrator-neon',
+        'gemini-pro-orchestrator',
+        'gemini-pro-orchestrator-argon',
+      ],
+    );
+    assert.equal(parsed.find((m) => m.modelId === 'gemini-4-neon')?.name, 'Gemini 4 Neon');
     assert.ok(parsed.every((m) => m.modelId.startsWith('gemini-')));
-    assert.ok(parsed.some((m) => m.modelId === 'gemini-4-neon-high'));
-    assert.ok(parsed.some((m) => m.modelId === 'gemini-pro-orchestrator-neon'));
-    assert.ok(parsed.some((m) => m.modelId === 'gemini-pro-orchestrator'));
-    assert.ok(parsed.some((m) => m.modelId === 'gemini-pro-orchestrator-argon'));
     assert.equal(parsed.some((m) => m.modelId.includes('claude')), false);
     // Does NOT infer thought_level from model names in `agy models` output.
     assert.ok(parsed.every((m) => m.supportedThoughtLevels === undefined));
@@ -304,7 +311,7 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     // Unscoped catalog lookup (no sessionId) is NOT hijacked by session A/B snapshots and calls `agy models`.
     const catalogModels = await listAntigravityModels();
     assert.equal(cliCalls, 1);
-    assert.equal(catalogModels.length, 14);
+    assert.equal(catalogModels.length, 6);
     assert.ok(catalogModels.every((m) => m.supportedThoughtLevels === undefined));
 
     // Explicit clear & TTL expiration drop the per-session snapshot.
@@ -609,7 +616,7 @@ describe('Phase 2 — /api/providers/models route enforces U1/U2 and cache-only 
       [ANTIGRAVITY_ACCOUNT_PROVIDER_ID],
     );
     const agyModels = agyBody.groups[0].models;
-    assert.equal(agyModels.length, 14);
+    assert.equal(agyModels.length, 6);
     assert.ok(agyModels.every((m) => m.value.startsWith('gemini-')));
     assert.equal(agyModels.some((m) => m.value.includes('claude')), false);
     assert.ok(agyModels.every((m) => m.supportedRuntimes?.length === 1 && m.supportedRuntimes[0] === 'antigravity_runtime'));

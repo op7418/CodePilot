@@ -184,9 +184,22 @@ export function isAllowedAntigravityModelId(modelId: unknown): modelId is string
     && trimmed === modelId;
 }
 
+function stripVariantLabelSuffix(label: string, suffix: string): string {
+  const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return label.replace(new RegExp(`\\s*\\((?:${escaped}|extra)\\)\\s*$`, 'i'), '').trim() || label;
+}
+
 /**
  * Parse `agy models` output (piped TSV `<id>\t<Display Name>` or TTY space-
- * padded columns) and apply the strict `gemini-` prefix filter.
+ * padded columns), apply the strict `gemini-` prefix filter (U2), and fold
+ * thought-level variant rows (`gemini-4-neon-low/medium/high/xhigh`) into
+ * canonical base model entries (`gemini-4-neon`) matching `configOptions`.
+ *
+ * Folding eliminates dual conflicting controls between model variant IDs and
+ * the effort selector: models are selected by base ID, and thinking effort is
+ * controlled solely via `session/set_config_option("thought_level", ...)`.
+ * `supportedThoughtLevels` remains undefined here until an ACP session returns
+ * authoritative `configOptions`.
  */
 export function parseAntigravityModelsOutput(stdout: string): AntigravityDiscoveredModel[] {
   const models: AntigravityDiscoveredModel[] = [];
@@ -209,9 +222,17 @@ export function parseAntigravityModelsOutput(stdout: string): AntigravityDiscove
       label = cols.slice(1).join(' ').trim();
     }
 
-    if (!isAllowedAntigravityModelId(id) || seen.has(id)) continue;
-    seen.add(id);
-    models.push({ modelId: id, name: label || id });
+    if (!isAllowedAntigravityModelId(id)) continue;
+
+    const parsed = parseAntigravityModelSelection(id);
+    const canonicalId = parsed.baseModelId;
+    if (seen.has(canonicalId)) continue;
+    seen.add(canonicalId);
+
+    const canonicalName = parsed.variantThoughtLevel
+      ? stripVariantLabelSuffix(label || canonicalId, parsed.variantThoughtLevel)
+      : (label || canonicalId);
+    models.push({ modelId: canonicalId, name: canonicalName });
   }
 
   return models;
@@ -287,9 +308,15 @@ export function extractAntigravityModelsFromSessionOpen(
   const out: AntigravityDiscoveredModel[] = [];
   const seen = new Set<string>();
   for (const m of rawModels) {
-    if (!isAllowedAntigravityModelId(m.modelId) || seen.has(m.modelId)) continue;
-    seen.add(m.modelId);
-    out.push({ modelId: m.modelId, name: m.name || m.modelId });
+    if (!isAllowedAntigravityModelId(m.modelId)) continue;
+    const parsed = parseAntigravityModelSelection(m.modelId);
+    const canonicalId = parsed.baseModelId;
+    if (seen.has(canonicalId)) continue;
+    seen.add(canonicalId);
+    const canonicalName = parsed.variantThoughtLevel
+      ? stripVariantLabelSuffix(m.name || canonicalId, parsed.variantThoughtLevel)
+      : (m.name || canonicalId);
+    out.push({ modelId: canonicalId, name: canonicalName });
   }
   return out;
 }

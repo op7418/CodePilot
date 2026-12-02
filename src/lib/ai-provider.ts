@@ -149,6 +149,10 @@ export function getNativeTransportAvailability(resolved: ResolvedProvider, confi
     available: false, code: 'PROVIDER_TRANSPORT_UNSUPPORTED',
     message: 'This account is available through Codex Runtime. Native auxiliary requests are unavailable.',
   };
+  if (resolved._antigravityAccount) return {
+    available: false, code: 'PROVIDER_TRANSPORT_UNSUPPORTED',
+    message: 'This account is available through Antigravity Runtime. Native HTTP transport is unavailable.',
+  };
   if (config.responsesApiAuth === 'codex_oauth' || config.useXaiOAuth
     || config.sdkType === 'bedrock' || config.sdkType === 'vertex') return { available: true };
   if (config.apiKey || config.authToken) return { available: true };
