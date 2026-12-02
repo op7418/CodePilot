@@ -19,6 +19,8 @@ import type { ProviderFormData } from "./ProviderForm";
 import { PresetConnectDialog } from "./PresetConnectDialog";
 import { ProviderCard, type ProviderCardStatus, type ProviderCardInfoRow } from "./ProviderCard";
 import { CodexQuotaWidget } from "./CodexQuotaWidget";
+import { AntigravityQuotaWidget } from "./AntigravityQuotaWidget";
+import type { AntigravityStatusResponse } from "@/app/api/antigravity/status/route";
 import {
   Dialog,
   DialogContent,
@@ -186,6 +188,10 @@ export function ProviderManager() {
   const [codexLoginStart, setCodexLoginStart] = useState<CodexLoginStart | null>(null);
   const [codexLoggingIn, setCodexLoggingIn] = useState(false);
   const [codexError, setCodexError] = useState<string | null>(null);
+
+  // Antigravity Harness state — read once on Settings load + manual refresh only (D5).
+  const [antigravityStatus, setAntigravityStatus] = useState<AntigravityStatusResponse | null>(null);
+  const [refreshingAntigravityQuota, setRefreshingAntigravityQuota] = useState(false);
 
   // Doctor dialog state
 
@@ -389,16 +395,18 @@ export function ProviderManager() {
   // without a page refresh. Never polls in the background.
   const fetchHarnessStatus = useCallback(async () => {
     try {
-      const [claudeRes, codexStatusRes, accRes, rlRes] = await Promise.all([
+      const [claudeRes, codexStatusRes, accRes, rlRes, agyRes] = await Promise.all([
         fetch('/api/claude-status', { cache: 'no-store' }),
         fetch('/api/codex/status', { cache: 'no-store' }),
         fetch('/api/codex/account', { cache: 'no-store' }),
         fetch('/api/codex/rate-limits', { cache: 'no-store' }),
+        fetch('/api/antigravity/status?includeUsage=1', { cache: 'no-store' }),
       ]);
       const claudeJson = claudeRes.ok ? await claudeRes.json() : null;
       const codexStatusJson = codexStatusRes.ok ? await codexStatusRes.json() : null;
       const accJson = accRes.ok ? await accRes.json() : null;
       const rlJson = rlRes.ok ? await rlRes.json() : null;
+      const agyJson = agyRes.ok ? (await agyRes.json() as AntigravityStatusResponse) : null;
       if (claudeJson) {
         setClaudeCliStatus({
           connected: !!claudeJson.connected,
@@ -421,6 +429,7 @@ export function ProviderManager() {
         setCodexRateLimits(null);
         setCodexRateLimitsFetchedAt(null);
       }
+      if (agyJson) setAntigravityStatus(agyJson);
     } catch { /* best effort — keep stale state */ }
   }, []);
 
@@ -440,6 +449,17 @@ export function ProviderManager() {
       }
     } catch { /* best effort — keep stale state */ } finally {
       setRefreshingCodexQuota(false);
+    }
+  }, []);
+
+  const handleRefreshAntigravityQuota = useCallback(async () => {
+    setRefreshingAntigravityQuota(true);
+    try {
+      const agyRes = await fetch('/api/antigravity/status?includeUsage=1&refresh=1', { cache: 'no-store' });
+      const agyJson = agyRes.ok ? (await agyRes.json() as AntigravityStatusResponse) : null;
+      if (agyJson) setAntigravityStatus(agyJson);
+    } catch { /* best effort — keep stale state */ } finally {
+      setRefreshingAntigravityQuota(false);
     }
   }, []);
   useEffect(() => {
@@ -1313,6 +1333,114 @@ export function ProviderManager() {
                     }
                   />
                 )}
+
+                {/* Antigravity Harness card — detected path & version, login status,
+                    observed tier (only when a real ACP session reported one),
+                    on-demand Gemini quota (D5). Never renders a login button in
+                    CodePilot; directs user to official install docs or terminal `agy`. */}
+                {(() => {
+                  const agyInstalled = antigravityStatus?.installed === true;
+                  const agySignedIn = agyInstalled && antigravityStatus?.loginStatus === 'signed_in';
+                  const agySignedOut = agyInstalled && antigravityStatus?.loginStatus === 'signed_out';
+                  const agyVersion = antigravityStatus?.version
+                    ? (antigravityStatus.version.startsWith('v')
+                      ? antigravityStatus.version
+                      : `v${antigravityStatus.version}`)
+                    : null;
+                  const agyCardStatus: ProviderCardStatus = agySignedIn
+                    ? 'available'
+                    : agyInstalled && antigravityStatus?.loginStatus === 'unknown'
+                      ? 'available'
+                      : 'needs-config';
+                  const agyStatusLabel = !agyInstalled
+                    ? t('provider.harness.notInstalled')
+                    : agySignedIn
+                      ? [t('provider.mgr.signedIn'), antigravityStatus?.tier?.name, agyVersion]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : agySignedOut
+                        ? [t('provider.harness.loggedOut'), agyVersion].filter(Boolean).join(' · ')
+                        : [t('provider.harness.cliReady'), agyVersion].filter(Boolean).join(' · ');
+
+                  const agyInfo: ProviderCardInfoRow[] = [];
+                  if (agyInstalled) {
+                    if (antigravityStatus?.binaryPath) {
+                      agyInfo.push({
+                        label: t('provider.harness.binaryPath' as TranslationKey),
+                        value: antigravityStatus.binaryPath,
+                      });
+                    }
+                    if (agyVersion) {
+                      agyInfo.push({
+                        label: t('provider.harness.cliVersion'),
+                        value: agyVersion,
+                      });
+                    }
+                    agyInfo.push({
+                      label: t('provider.harness.authStatus'),
+                      value: agySignedIn
+                        ? t('provider.mgr.signedIn')
+                        : agySignedOut
+                          ? t('provider.harness.antigravityLoginInTerminal' as TranslationKey)
+                          : t('provider.harness.antigravityStatusPending' as TranslationKey),
+                    });
+                    if (antigravityStatus?.tier?.name) {
+                      agyInfo.push({
+                        label: t('provider.harness.tier' as TranslationKey),
+                        value: antigravityStatus.tier.name,
+                      });
+                    }
+                  } else {
+                    agyInfo.push({
+                      label: t('provider.harness.authStatus'),
+                      value: t('provider.harness.antigravityNotInstalledHint' as TranslationKey),
+                    });
+                  }
+
+                  return (
+                    <div data-testid="antigravity-harness-card">
+                      <ProviderCard
+                        isZh={isZh}
+                        data={{
+                          icon: getProviderIcon('Antigravity', 'https://antigravity.google'),
+                          name: 'Antigravity',
+                          status: agyCardStatus,
+                          statusLabel: agyStatusLabel,
+                          compat: 'antigravity_account',
+                          info: agyInfo,
+                        }}
+                        primaryAction={
+                          <div className="flex items-center gap-1">
+                            {!agyInstalled && (
+                              <Button asChild variant="ghost" size="sm" className="h-8 px-2.5 text-xs gap-1">
+                                <a
+                                  href="https://antigravity.google/docs/"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  {t('provider.harness.antigravityInstallGuide' as TranslationKey)}
+                                  <ArrowSquareOut size={12} />
+                                </a>
+                              </Button>
+                            )}
+                            <Button asChild variant="ghost" size="sm" className="h-8 px-2.5 text-xs">
+                              <a href="/settings/runtime">{t('provider.harness.manage')}</a>
+                            </Button>
+                          </div>
+                        }
+                      >
+                        {antigravityStatus?.usage && (
+                          <AntigravityQuotaWidget
+                            snapshot={antigravityStatus.usage}
+                            fetchedAt={antigravityStatus.fetchedAt}
+                            onRefresh={handleRefreshAntigravityQuota}
+                            refreshing={refreshingAntigravityQuota}
+                          />
+                        )}
+                      </ProviderCard>
+                    </div>
+                  );
+                })()}
 
                 {codexError && (
                   <p className="text-[11px] text-destructive col-span-full" role="alert">{codexError}</p>

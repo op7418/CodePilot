@@ -65,18 +65,39 @@ describe('Phase 2 — Quota & rate-limit monitoring boundary', () => {
     assert.match(widgetSrc, /provider\.codexQuota\.refresh/);
   });
 
-  it('no quota or rate-limit module reads ~/.claude or ~/.codex credential files', () => {
+  it('Antigravity quota read has NO background polling timers (on-demand load + manual refresh only)', () => {
+    const providerMgrSrc = stripComments(read('components/settings/ProviderManager.tsx'));
+    const usageSrc = stripComments(read('lib/antigravity/usage.ts'));
+    const statusRouteSrc = stripComments(read('app/api/antigravity/status/route.ts'));
+    const widgetSrc = stripComments(read('components/settings/AntigravityQuotaWidget.tsx'));
+
+    assert.doesNotMatch(usageSrc, /\bsetInterval\b/);
+    assert.doesNotMatch(statusRouteSrc, /\bsetInterval\b/);
+    assert.doesNotMatch(widgetSrc, /\bsetInterval\b/);
+    assert.doesNotMatch(
+      providerMgrSrc,
+      /setInterval\s*\([^)]*(?:antigravity|handleRefreshAntigravityQuota)/i,
+    );
+    assert.match(providerMgrSrc, /handleRefreshAntigravityQuota/);
+    assert.match(widgetSrc, /provider\.antigravityQuota\.sourceJustNow/);
+    assert.match(widgetSrc, /provider\.codexQuota\.refresh/);
+  });
+
+  it('no quota or rate-limit module reads ~/.claude, ~/.codex, or ~/.gemini credential files', () => {
     const quotaFiles = [
       'lib/codex/account.ts',
       'app/api/codex/rate-limits/route.ts',
       'components/settings/CodexQuotaWidget.tsx',
       'components/chat/RateLimitBanner.tsx',
+      'lib/antigravity/usage.ts',
+      'app/api/antigravity/status/route.ts',
+      'components/settings/AntigravityQuotaWidget.tsx',
     ];
     for (const rel of quotaFiles) {
       const code = stripComments(read(rel));
       assert.doesNotMatch(
         code,
-        /~\/\.claude|~\/\.codex|['"]\.claude['"]|['"]\.codex['"]|credentials\.json|auth\.json|fs\.readFile/,
+        /~\/\.claude|~\/\.codex|~\/\.gemini|['"]\.claude['"]|['"]\.codex['"]|['"]\.gemini['"]|credentials\.json|auth\.json|fs\.readFile|readFileSync|keychain|safeStorage/,
         `${rel} must not read local CLI credential/state files for quota`,
       );
     }

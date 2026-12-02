@@ -89,6 +89,7 @@ import type { RuntimeProbeSnapshot } from "@/lib/runtime-probe";
 import { cn } from "@/lib/utils";
 import Anthropic from "@lobehub/icons/es/Anthropic";
 import OpenAI from "@lobehub/icons/es/OpenAI";
+import Antigravity from "@lobehub/icons/es/Antigravity";
 import { MonolithIcon } from "@/components/brand/MonolithIcon";
 import {
   RuntimeCapabilityList,
@@ -96,6 +97,15 @@ import {
 } from "@/components/settings/RuntimeCapabilityList";
 import { CliMaintenanceRow } from "@/components/settings/CliMaintenanceRow";
 import type { CapabilityMatrixCell } from "@/lib/harness/capability-matrix";
+import {
+  getRuntimeNoProjectionReason,
+  isRuntimeRolloutEnabled,
+} from "@/lib/runtime/runtime-catalog";
+import type { AntigravityStatusResponse } from "@/app/api/antigravity/status/route";
+import {
+  AntigravityFirstUseDialog,
+  hasAcknowledgedAntigravityNotice,
+} from "@/components/antigravity/AntigravityFirstUseDialog";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -409,6 +419,7 @@ export interface RuntimePanelProps {
     readonly claude_code: readonly CapabilityMatrixCell[];
     readonly codepilot_runtime: readonly CapabilityMatrixCell[];
     readonly codex_runtime: readonly CapabilityMatrixCell[];
+    readonly antigravity_runtime?: readonly CapabilityMatrixCell[];
   };
 }
 
@@ -453,6 +464,11 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
   const [codexAvailability, setCodexAvailability] = useState<CodexAvailability>({ kind: "unknown" });
   const [codexProbe, setCodexProbe] = useState<RuntimeProbeSnapshot | null>(null);
   const [codexStatusLoading, setCodexStatusLoading] = useState(false);
+
+  // ── Antigravity Runtime status (path + version check only; never polls /usage) ──
+  const [antigravityStatus, setAntigravityStatus] = useState<AntigravityStatusResponse | null>(null);
+  const [antigravityNoticeOpen, setAntigravityNoticeOpen] = useState(false);
+  const antigravityRolloutEnabled = isRuntimeRolloutEnabled("antigravity_runtime");
   const [codexRecoveryState, setCodexRecoveryState] = useState<
     "idle" | "preparing" | "ready" | "copied_only" | "error"
   >("idle");
@@ -607,13 +623,17 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
       // (validate global pair → fall back to provider-only → fall back
       // to first compatible group) so this page is the single source of
       // truth for "what does a new chat actually look like."
-      const [cliRes, appRes, optRes, modelsRes, globalOptRes] = await Promise.all([
+      const [cliRes, appRes, optRes, modelsRes, globalOptRes, agyRes] = await Promise.all([
         fetch("/api/settings"),
         fetch("/api/settings/app"),
         fetch("/api/providers/options?providerId=env"),
         fetch("/api/providers/models?runtime=auto"),
         fetch("/api/providers/options?providerId=__global__"),
+        fetch("/api/antigravity/status", { cache: "no-store" }),
       ]);
+      if (agyRes.ok) {
+        setAntigravityStatus((await agyRes.json()) as AntigravityStatusResponse);
+      }
 
       if (cliRes.ok) {
         const data = await cliRes.json();
@@ -774,20 +794,15 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
   }, [fetchAll]);
 
   // ── Engine selector handler ──
-  const handleRuntimeChange = async (value: AgentRuntime) => {
+  const applyRuntimeChange = async (value: AgentRuntime) => {
     setAgentRuntime(value);
     // Phase 5 Phase 6 IA correction (2026-05-14) — only Claude Code
-    // needs the CLI subprocess. CodePilot Runtime AND Codex Runtime
-    // both run independently of the Claude CLI; cli_enabled=false in
-    // both cases so the registry doesn't spawn it unnecessarily.
+    // needs the CLI subprocess. CodePilot Runtime, Codex Runtime, and
+    // Antigravity Runtime run independently of the Claude CLI; cli_enabled=false
+    // so the registry doesn't spawn it unnecessarily.
     const cliEnabledValue = value === "claude-code-sdk" ? "true" : "false";
     setCliEnabled(cliEnabledValue === "true");
 
-    // Clear stale explainer state immediately so the user doesn't see
-    // the previous resolution while the new fetch is in flight. The
-    // engine-picker cards already re-paint from local state above; the
-    // explainer block needs a server round-trip because runtime=auto
-    // filtering happens server-side.
     setResolvedRuntimeFromApi(null);
     setDefaultProviderName(null);
     setDefaultModelLabel(null);
@@ -801,14 +816,21 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
           settings: { agent_runtime: value, cli_enabled: cliEnabledValue },
         }),
       });
-      // The `provider-changed` event triggers the listener above, which
-      // calls `fetchAll` and refreshes the explainer. We don't need to
-      // call fetchAll inline — the listener path is the canonical refetch
-      // trigger for any runtime / provider / model change.
       window.dispatchEvent(new Event("provider-changed"));
     } catch {
       /* ignore — next user action will refetch */
     }
+  };
+
+  const handleRuntimeChange = async (value: AgentRuntime) => {
+    if (value === "antigravity_runtime") {
+      if (!antigravityRolloutEnabled) return;
+      if (!hasAcknowledgedAntigravityNotice()) {
+        setAntigravityNoticeOpen(true);
+        return;
+      }
+    }
+    await applyRuntimeChange(value);
   };
 
   // ── Phase 2C.3: invalid-default recovery handlers ──
@@ -1174,7 +1196,9 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
           ? "native"
           : apiSaid === "codex_runtime"
             ? "codex_runtime"
-            : null;
+            : apiSaid === "antigravity_runtime"
+              ? "antigravity_runtime"
+              : null;
     const resolvedRuntime = apiNormalized ?? effectiveRuntime;
     const resolvedLabel = runtimeDisplayLabel(resolvedRuntime);
 
@@ -1242,7 +1266,12 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
             </span>
           </div>
         )}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div
+          className={cn(
+            "grid grid-cols-1 gap-4",
+            antigravityRolloutEnabled ? "md:grid-cols-2" : "md:grid-cols-3",
+          )}
+        >
           <EnginePickerCard
             engine="claude-code-sdk"
             selected={effectiveRuntime === "claude-code-sdk"}
@@ -1332,7 +1361,51 @@ export function RuntimePanel(props: RuntimePanelProps = {}) {
               />
             )}
           />
+          <EnginePickerCard
+            engine="antigravity_runtime"
+            selected={effectiveRuntime === "antigravity_runtime"}
+            onSelect={() => handleRuntimeChange("antigravity_runtime")}
+            title="Antigravity"
+            icon={<Antigravity size={20} />}
+            tagline={t("runtime.picker.antigravityTagline" as TranslationKey)}
+            pitch={t("runtime.picker.antigravityPitch" as TranslationKey)}
+            statusKind={
+              antigravityStatus?.installed && antigravityStatus.availabilityKind !== "incompatible_version"
+                ? "ok"
+                : "warning"
+            }
+            statusText={
+              !antigravityStatus
+                ? t("runtime.picker.antigravityDetecting" as TranslationKey)
+                : antigravityStatus.availabilityKind === "incompatible_version"
+                  ? t("runtime.picker.antigravityIncompatible" as TranslationKey)
+                  : antigravityStatus.installed
+                    ? antigravityStatus.version
+                      ? t("runtime.picker.antigravityReady" as TranslationKey, {
+                          version: antigravityStatus.version.replace(/^v/, ""),
+                        })
+                      : t("runtime.picker.antigravityInstalled" as TranslationKey)
+                    : t("runtime.picker.antigravityNotInstalled" as TranslationKey)
+            }
+            trigger={capabilityCells?.antigravity_runtime && (
+              <RuntimeCapabilityList
+                runtimeId="antigravity_runtime"
+                cells={capabilityCells.antigravity_runtime}
+                isZh={isZh}
+                stopPropagationOnTrigger
+                providerNote={getRuntimeNoProjectionReason("antigravity_runtime")?.[isZh ? "zh" : "en"]}
+              />
+            )}
+          />
         </div>
+        <AntigravityFirstUseDialog
+          open={antigravityNoticeOpen}
+          onConfirm={() => {
+            setAntigravityNoticeOpen(false);
+            void applyRuntimeChange("antigravity_runtime");
+          }}
+          onCancel={() => setAntigravityNoticeOpen(false)}
+        />
       </div>
 
       {/* ── Session-level read-only explainer ──────────────────────────────

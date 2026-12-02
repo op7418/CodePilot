@@ -4,6 +4,7 @@ import Image from 'next/image';
 import { HardDrives } from '@/components/ui/icon';
 import { getProviderIconKey } from '@/lib/provider-icon-rule';
 import Anthropic from '@lobehub/icons/es/Anthropic';
+import Antigravity from '@lobehub/icons/es/Antigravity';
 import OpenRouter from '@lobehub/icons/es/OpenRouter';
 import Zhipu from '@lobehub/icons/es/Zhipu';
 import Kimi from '@lobehub/icons/es/Kimi';
@@ -52,6 +53,7 @@ export function ProviderBrandIconByKey({ iconKey: key, size = 18 }: ProviderBran
   if (key === 'google') return <Google size={size} />;
   if (key === 'aws') return <Aws size={size} />;
   if (key === 'anthropic') return <Anthropic size={size} />;
+  if (key === 'antigravity') return <Antigravity size={size} />;
   if (key === 'cline') return <Cline size={size} />;
   if (key === 'opencode') return <OpenCode size={size} />;
   return <HardDrives size={size} className="text-muted-foreground" />;

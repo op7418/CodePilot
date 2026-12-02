@@ -33,6 +33,7 @@ export type ProviderIconKey =
   | "google"
   | "aws"
   | "anthropic"
+  | "antigravity"
   | "cline"
   | "opencode"
   | "default";
@@ -44,6 +45,7 @@ export function getProviderIconKey(name: string, baseUrl: string): ProviderIconK
   // Match the gateway before model-family names or protocol suffixes.
   if (isTokenDanceBaseUrl(baseUrl) || lower.includes("tokendance") || lower.includes("词元跳动")) return "tokendance";
 
+  if (url.includes("antigravity.google") || lower.includes("antigravity")) return "antigravity";
   if (lower.includes("openrouter")) return "openrouter";
   // OpenCode Go: the provider name carries a protocol suffix — "OpenCode Go
   // (OpenAI)" / "(Anthropic)". Match BEFORE the openai / anthropic name

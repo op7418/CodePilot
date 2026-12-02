@@ -15,6 +15,10 @@ import { getPickerVisibleRuntimeIds } from '@/lib/runtime/runtime-catalog';
 import { ProviderBrandIcon } from '@/components/ui/provider-brand-icon';
 import { RuntimeIcon, runtimeTranslationKeys } from './RuntimeSelector';
 import {
+  AntigravityFirstUseDialog,
+  hasAcknowledgedAntigravityNotice,
+} from '@/components/antigravity/AntigravityFirstUseDialog';
+import {
   MODEL_ROUTE_FAVORITES_KEY,
   modelRouteFavoriteIdentity,
   modelRouteIdentity,
@@ -171,6 +175,11 @@ export function ModelSelectorDropdown({
   const [lane, setLane] = useState<PickerLane>(runtimeApplied ?? RUNTIME_IDS[0]);
   const [favorites, setFavorites] = useState<ModelRouteFavoriteV2[]>([]);
   const [recent, setRecent] = useState<RecentModelEntry[]>([]);
+  const [pendingNotice, setPendingNotice] = useState<
+    | { kind: 'runtime'; runtime: RuntimeId }
+    | { kind: 'model'; route: ModelRoute }
+    | null
+  >(null);
 
   const currentModelOption = findModelOption(modelOptions, currentModelValue) || modelOptions[0];
   const showLoading = isLoading || !currentModelOption;
@@ -314,14 +323,27 @@ export function ModelSelectorDropdown({
     return [...sections.values()];
   }, [visibleRoutes]);
 
-  const handleRuntimeSelect = useCallback((nextRuntime: RuntimeId) => {
-    if (runtimeChangeDisabled) return;
+  const applyRuntimeSelect = useCallback((nextRuntime: RuntimeId) => {
     setLane(nextRuntime);
     setQuery('');
     if (nextRuntime !== runtimeApplied) onRuntimeChange?.(nextRuntime);
-  }, [onRuntimeChange, runtimeApplied, runtimeChangeDisabled]);
+  }, [onRuntimeChange, runtimeApplied]);
 
-  const handleModelSelect = useCallback((route: ModelRoute) => {
+  const handleRuntimeSelect = useCallback((nextRuntime: RuntimeId) => {
+    if (runtimeChangeDisabled) return;
+    if (
+      nextRuntime === 'antigravity_runtime'
+      && nextRuntime !== runtimeApplied
+      && !hasAcknowledgedAntigravityNotice()
+    ) {
+      setOpen(false);
+      setPendingNotice({ kind: 'runtime', runtime: nextRuntime });
+      return;
+    }
+    applyRuntimeSelect(nextRuntime);
+  }, [applyRuntimeSelect, runtimeApplied, runtimeChangeDisabled]);
+
+  const applyModelSelect = useCallback((route: ModelRoute) => {
     if (!route.selectable || !route.option) return;
     if (route.runtimeId !== runtimeApplied) {
       if (runtimeChangeDisabled) return;
@@ -338,6 +360,21 @@ export function ModelSelectorDropdown({
     pushRecentModel(route.providerInstanceId, route.modelId);
     setOpen(false);
   }, [onModelChange, onProviderModelChange, onRuntimeChange, runtimeApplied, runtimeChangeDisabled]);
+
+  const handleModelSelect = useCallback((route: ModelRoute) => {
+    if (!route.selectable || !route.option) return;
+    if (
+      route.runtimeId === 'antigravity_runtime'
+      && route.runtimeId !== runtimeApplied
+      && !hasAcknowledgedAntigravityNotice()
+    ) {
+      if (runtimeChangeDisabled) return;
+      setOpen(false);
+      setPendingNotice({ kind: 'model', route });
+      return;
+    }
+    applyModelSelect(route);
+  }, [applyModelSelect, runtimeApplied, runtimeChangeDisabled]);
 
   const handleFavorite = useCallback((route: ModelRoute) => {
     const next = toggleModelRouteFavorite(favorites, {
@@ -357,7 +394,8 @@ export function ModelSelectorDropdown({
   }, [favorites]);
 
   return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
+    <>
+      <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <PromptInputButton
           disabled={showLoading}
@@ -554,6 +592,21 @@ export function ModelSelectorDropdown({
           </div>
         </PopoverContent>
       )}
-    </Popover>
+      </Popover>
+      <AntigravityFirstUseDialog
+        open={pendingNotice !== null}
+        onCancel={() => setPendingNotice(null)}
+        onConfirm={() => {
+          const action = pendingNotice;
+          setPendingNotice(null);
+          if (!action) return;
+          if (action.kind === 'runtime') {
+            applyRuntimeSelect(action.runtime);
+          } else {
+            applyModelSelect(action.route);
+          }
+        }}
+      />
+    </>
   );
 }

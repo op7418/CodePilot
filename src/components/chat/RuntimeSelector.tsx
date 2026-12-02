@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { TranslationKey } from '@/i18n';
@@ -22,6 +23,10 @@ import {
   requireRuntimeRegistration,
   type RuntimeBrandIcon,
 } from '@/lib/runtime/runtime-catalog';
+import {
+  AntigravityFirstUseDialog,
+  hasAcknowledgedAntigravityNotice,
+} from '@/components/antigravity/AntigravityFirstUseDialog';
 
 /**
  * Per-runtime i18n label keys. Single source of truth — adding a new
@@ -98,6 +103,7 @@ export function RuntimeSelector({
   disabled,
 }: RuntimeSelectorProps) {
   const { t } = useTranslation();
+  const [pendingNoticeRuntime, setPendingNoticeRuntime] = useState<ChatRuntime | null>(null);
 
   // The label always reflects what would actually run. We previously
   // appended a "本会话已切换" sub-badge whenever `runtimePin` was non-
@@ -111,47 +117,70 @@ export function RuntimeSelector({
       : effectiveRuntime;
   const label = t(runtimeTranslationKeys(activeRuntime).label);
 
+  const handleSelectRuntime = (id: ChatRuntime) => {
+    if (
+      id === 'antigravity_runtime'
+      && activeRuntime !== 'antigravity_runtime'
+      && !hasAcknowledgedAntigravityNotice()
+    ) {
+      setPendingNoticeRuntime(id);
+      return;
+    }
+    onRuntimePinChange(id);
+  };
+
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="xs"
-          disabled={disabled}
-          data-runtime-selector
-          aria-label={t('runtimeSelector.triggerAria' as TranslationKey)}
-          className={cn(
-            'h-7 rounded-md text-xs font-normal text-muted-foreground',
-          )}
-        >
-          <RuntimeIcon runtime={activeRuntime} size={12} />
-          <span>{label}</span>
-          <CaretDown size={10} className="opacity-60" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[260px]">
-        {getPickerVisibleRuntimeIds().map((id) => (
-          <DropdownMenuItem
-            key={id}
-            onClick={() => onRuntimePinChange(id)}
-            className="items-start py-2"
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={disabled}
+            data-runtime-selector
+            aria-label={t('runtimeSelector.triggerAria' as TranslationKey)}
+            className={cn(
+              'h-7 rounded-md text-xs font-normal text-muted-foreground',
+            )}
           >
-            <RuntimeIcon runtime={id} size={14} className="mt-0.5" />
-            <div className="flex flex-col items-start gap-0.5 flex-1 min-w-0">
-              <span>{t(runtimeTranslationKeys(id).label)}</span>
-              {/* Round 16: trimmed to one line. The description was
-                  wrapping over 2-3 lines in zh and made the runtime
-                  picker feel like a settings page. Active-state
-                  checkmark removed — DropdownMenuItem already shows
-                  the active row via its own bg highlight, the
-                  redundant ✓ added visual noise. */}
-              <span className="text-[11px] text-muted-foreground leading-tight line-clamp-1 max-w-[200px]">
-                {t(runtimeTranslationKeys(id).desc)}
-              </span>
-            </div>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+            <RuntimeIcon runtime={activeRuntime} size={12} />
+            <span>{label}</span>
+            <CaretDown size={10} className="opacity-60" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-[260px]">
+          {getPickerVisibleRuntimeIds().map((id) => (
+            <DropdownMenuItem
+              key={id}
+              onClick={() => handleSelectRuntime(id)}
+              className="items-start py-2"
+            >
+              <RuntimeIcon runtime={id} size={14} className="mt-0.5" />
+              <div className="flex flex-col items-start gap-0.5 flex-1 min-w-0">
+                <span>{t(runtimeTranslationKeys(id).label)}</span>
+                {/* Round 16: trimmed to one line. The description was
+                    wrapping over 2-3 lines in zh and made the runtime
+                    picker feel like a settings page. Active-state
+                    checkmark removed — DropdownMenuItem already shows
+                    the active row via its own bg highlight, the
+                    redundant ✓ added visual noise. */}
+                <span className="text-[11px] text-muted-foreground leading-tight line-clamp-1 max-w-[200px]">
+                  {t(runtimeTranslationKeys(id).desc)}
+                </span>
+              </div>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <AntigravityFirstUseDialog
+        open={pendingNoticeRuntime !== null}
+        onCancel={() => setPendingNoticeRuntime(null)}
+        onConfirm={() => {
+          const target = pendingNoticeRuntime;
+          setPendingNoticeRuntime(null);
+          if (target) onRuntimePinChange(target);
+        }}
+      />
+    </>
   );
 }

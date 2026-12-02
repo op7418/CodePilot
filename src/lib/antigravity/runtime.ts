@@ -70,6 +70,7 @@ import {
   formatAntigravitySessionNotFoundPayload,
   isAntigravitySessionNotFoundRpcError,
 } from './session-error';
+import { recordObservedAntigravityTier } from './usage';
 import type {
   AcpAvailableCommand,
   AcpConfigOption,
@@ -489,6 +490,7 @@ export function createAntigravityRuntime(deps: AntigravityRuntimeDeps = {}): Age
                   sessionStore.set(chatSessionId, opened.sessionId);
                 }
                 const resolvedAcpSessionId = opened.sessionId || persistedAcpSessionId || '';
+                recordObservedAntigravityTier(opened._meta?.antigravity?.tier);
                 if (opened.configOptions && opened.configOptions.length > 0) {
                   recordAntigravitySessionConfigOptions(chatSessionId, opened.configOptions);
                 }

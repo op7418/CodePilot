@@ -18,6 +18,7 @@ import { useTranslation } from "@/hooks/useTranslation";
 import type { TranslationKey } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { RuntimeId } from "@/lib/runtime/runtime-id";
+import { BUILTIN_RUNTIME_REGISTRATIONS } from "@/lib/runtime/runtime-catalog";
 
 export type ExtensionRuntimeFilter = "all" | RuntimeId;
 
@@ -33,11 +34,11 @@ export interface RuntimeInjectionCellDto {
 
 export type RuntimeInjectionMatrixDto = Record<RuntimeId, RuntimeInjectionCellDto>;
 
-const RUNTIME_ORDER: readonly { id: RuntimeId; label: string }[] = [
-  { id: "claude_code", label: "Claude Code" },
-  { id: "codepilot_runtime", label: "CodePilot" },
-  { id: "codex_runtime", label: "Codex" },
-];
+const RUNTIME_ORDER: readonly { id: RuntimeId; label: string }[] =
+  BUILTIN_RUNTIME_REGISTRATIONS.map((reg) => ({
+    id: reg.id,
+    label: reg.displayName.en,
+  }));
 
 export function matchesExtensionRuntimeFilter(
   matrix: RuntimeInjectionMatrixDto | undefined,

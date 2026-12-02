@@ -154,8 +154,9 @@ describe('RuntimePanel — three-engine picker (IA correction)', () => {
     assert.doesNotMatch(panelSrc, /type\s+AgentRuntime\s*=\s*["']claude-code-sdk["']\s*\|\s*["']native["']\s*;/);
   });
 
-  it('picker grid expands to 3 columns', () => {
-    assert.match(panelSrc, /grid\s+grid-cols-1\s+md:grid-cols-3\s+gap-4/);
+  it('picker grid uses 3 columns for 3 engines and 2x2 when Antigravity is enabled', () => {
+    assert.match(panelSrc, /md:grid-cols-3/);
+    assert.match(panelSrc, /md:grid-cols-2/);
   });
 
   it('Codex Runtime EnginePickerCard is rendered', () => {

@@ -42,6 +42,7 @@ export default function SettingsRuntimePage() {
         claude_code: matrix.claude_code,
         codepilot_runtime: matrix.codepilot_runtime,
         codex_runtime: codexCells,
+        antigravity_runtime: matrix.antigravity_runtime,
       }}
     />
   );

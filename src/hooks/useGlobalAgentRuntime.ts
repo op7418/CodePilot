@@ -34,7 +34,7 @@ export interface GlobalAgentRuntimeState {
    *  default in Settings. Callers (chat/page.tsx + ChatView.tsx) use
    *  `agentRuntimeToChatRuntime()` to translate this into the
    *  selector's `ChatRuntime` label. */
-  agentRuntime: "claude-code-sdk" | "native" | "codex_runtime";
+  agentRuntime: "claude-code-sdk" | "native" | "codex_runtime" | "antigravity_runtime";
   /** True until the first fetch resolves. Callers can choose to
    *  render the default label optimistically or wait. */
   loading: boolean;
@@ -60,12 +60,14 @@ export function useGlobalAgentRuntime(): GlobalAgentRuntimeState {
           // coercion — we deliberately do NOT import `runtime/legacy`
           // here to keep the hook's compile graph empty (the
           // chat-static-graph test pins that constraint).
-          const agentRuntime: "claude-code-sdk" | "native" | "codex_runtime" =
+          const agentRuntime: "claude-code-sdk" | "native" | "codex_runtime" | "antigravity_runtime" =
             stored === "native"
               ? "native"
               : stored === "codex_runtime"
                 ? "codex_runtime"
-                : "claude-code-sdk";
+                : stored === "antigravity_runtime"
+                  ? "antigravity_runtime"
+                  : "claude-code-sdk";
           setState({ agentRuntime, loading: false });
         })
         .catch(() => {

@@ -217,6 +217,7 @@ function NewChatPageInner() {
     // already proved this pair is reachable under the active runtime
     // (it wouldn't have landed in `currentProviderId` otherwise).
     if (currentProviderId === 'codex_account') return true;
+    if (currentProviderId === 'antigravity_account') return true;
     // Same goes for OpenAI OAuth, which is also a virtual provider
     // (`/api/openai-oauth/status`-managed).
     if (currentProviderId === 'openai-oauth') return true;

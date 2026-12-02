@@ -2,7 +2,7 @@
 
 > 创建时间：2026-12-02
 > 最后更新：2026-12-02
-> 状态：🔄 Phase 4（会话持久化、`session/resume` 续接、丢失会话提示与用户确认新会话分界）完成（2026-12-02）；Phase 5 可以开始（IM / 定时任务入口策略已定，见 U6、U7、D6）
+> 状态：🔄 Phase 5（入口策略 U6/U7/D6、设置页 Harness 账号与 Gemini 额度、首次使用条款提示、扩展页与 Composer 契约驱动能力说明及 UI 截图留证）完成（2026-12-02）；准备进入 Phase 6（边界测试、guardrail 与 9 项真实 smoke）
 > 协议事实与帧样本：[docs/research/antigravity-acp-poc/](../../research/antigravity-acp-poc/README.md)
 > 条款依据：[external-facts.md](../../external-facts.md)「Google Antigravity 条款」与「Antigravity CLI `agy` 1.5.21」
 
@@ -93,7 +93,7 @@
 | 2 | 运行时注册、虚拟服务商、模型发现 | ✅ 完成（2026-12-02） | 目录注册、双向隔离与 Gemini-only 模型发现已就绪；对话未接通前 `exposedInPicker: false` 在选择器隐藏，避免暴露半成品（离线单测全绿；真实 UI/smoke 留待 Phase 5/6） |
 | 3 | 事件映射与权限确认 | ✅ 完成（2026-12-02） | 补采 3 份样本并完成流式映射、权限桥、4 档切换、附件与中断接线（离线 contract tests 全绿；`exposedInPicker: false` + `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1` 同时门控前端选择器与服务端 HTTP 入口，待 Phase 4/5 收口后放开；真实对话 smoke 留待 Phase 6） |
 | 4 | 会话续接 | ✅ 完成（2026-12-02） | `chat_sessions.antigravity_session_id` 增量迁移与 `session-store.ts` 接入完成；`session/new` 后立即落库，崩溃/空闲回收/重启后只调 `session/resume` 续接；丢失会话明示「Antigravity 里的这段会话找不到了」并由用户确认开启带分界标记的新会话；删除聊天不动 `agy` 记录（离线 contract tests 全绿；重启后真实对话 smoke 留待 Phase 6） |
-| 5 | 设置页、能力说明、文案、额度 | 📋 待开始 | Harness 账号区块；不支持的能力有说明 |
+| 5 | 设置页、能力说明、文案、额度 | ✅ 完成（2026-12-02） | 入口策略 U6/U7/D6 落地（`allowedCallScenes`、IM 无状态绑定与 `/bind` 拦截、定时任务暂拒、全局默认 fail-closed）；设置页「Harness 账号」Antigravity 区块与按需 Gemini `/usage` 额度（D5）、首次条款提示、扩展页与 Composer 契约驱动「不支持」提示、双语文案与 4 张页面截图留证（[`screenshots/`](./screenshots/)）完成；选择器保持 `exposedInPicker: false` + `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1` 门控，待 Phase 6 真实 smoke 通过后放开 |
 | 6 | 边界测试、guardrail、真实 smoke | 📋 待开始 | 9 项 smoke 记录在案 |
 | 7 | 定时任务 | 📋 待开始 | 到点自动在 Antigravity 会话里跑一轮 |
 | 8 | 定时任务会话模式、统一路由切换决策 | 📋 待开始 | 任务可选新会话 / 续接 / 每次新上下文；换运行时、模型、档位的结果在所有入口一致 |
@@ -170,20 +170,20 @@
 
 动手前读 `docs/design.md` 和 `docs/guardrails/i18n.md`。
 
-- [ ] 先补入口拦截（2026-12-02 审查发现 Phase 2 的「IM / 定时任务先排除」只拦住了一部分）：
+- [x] 先补入口拦截（2026-12-02 审查发现 Phase 2 的「IM / 定时任务先排除」只拦住了一部分）：
   - IM 的 `/bind <session_id>`（`bindToSession`）不检查运行时，绑到 Antigravity 聊天后 IM 消息会被转给 `agy`，违反 U6。
   - 定时任务的执行路径 `ensureTaskBoundSession` 不经过 `resolveAutomaticSessionRoute`，原聊天是 Antigravity 时会直接建 Antigravity 任务会话去跑，而 Phase 7 的「权限一律拒绝、每次一轮」还没实现。
-- [ ] 每个运行时在 `runtime-catalog.ts` 里声明自己接受哪些调用场景（`callScene`）。Antigravity 首版只接受 `interactive_chat`，Phase 7 再加 `scheduled_task`。检查放在运行时入口（`streamClaude` 选定运行时之后、Antigravity runtime 的 `stream` 开头）各一处，不在 IM、任务、助理各自的代码里写判断，这样以后新加入口也不会漏。被拒绝时给出说明原因的错误，不换运行时重跑。
-- [ ] IM 绑定只保存「IM 聊天 → 会话 id」，运行时、服务商、模型都读会话自己的设置。`bridge_default_provider_id` / `bridge_default_model` 只作为「IM 新建会话时用的模板」，不再参与每条消息的路由判断，也不再因为绑定上记的 provider / model 和会话不一致而报 "Bridge route is stale"。
-- [ ] 按 U6 / D6 落地：`/bind` 到 Antigravity 聊天时拒绝并回一句说明；全局默认是 Antigravity 时，IM 新建聊天明确报错并提示「IM 不支持 Antigravity，请在桥接设置里选择其他服务商」；`/api/tasks/schedule` 和 `ensureTaskBoundSession` 在原聊天是 Antigravity 时拒绝（Phase 7 再放开）；全局默认是 Antigravity 但 `agy` 不可用时明确报错、不回退。
-- [ ] 上面每一条都有对应测试，包括反例：普通聊天 `/bind` 照常可用；Antigravity 聊天 `/bind` 被拒；从 Antigravity 聊天发起的定时任务被拒；从别的运行时发起的定时任务照常运行。
-- [ ] 设置页「Harness 账号」增加 Antigravity 区块：找到的路径和版本、登录状态、套餐名（来自 `session/new` 的 `_meta.antigravity.tier`，没有会话时不显示）。
-- [ ] 没装：给官方安装说明的链接。没登录：提示在终端运行 `agy`。CodePilot 里不放登录按钮。
-- [ ] 首次选择 Antigravity 时一次性说明：对话数据按 Antigravity 的条款处理，训练用途的开关在 Antigravity 自己的设置里。
-- [ ] 扩展页、Composer 里的记忆 / 小组件 / MCP / Skill 入口在这个运行时下显示不支持及原因，数据来自 Phase 2 定下的契约表达，不是组件里写死的判断。
-- [ ] 运行时图标、名称、说明，`en.ts` 和 `zh.ts` 同步。
-- [ ] 额度（D5）：只在打开设置页或点刷新时执行一次 `/usage`；`reset_time` 为 1970 的 bucket 只显示剩余比例不显示重置时间；命令失败或字段缺失就不渲染。纳入 `quota-monitoring-boundary.test.ts` 同类断言（不轮询、不读凭据文件）。
-- [ ] 界面改动截图存进 `active/screenshots/`。
+- [x] 每个运行时在 `runtime-catalog.ts` 里声明自己接受哪些调用场景（`callScene`）。Antigravity 首版只接受 `interactive_chat`，Phase 7 再加 `scheduled_task`。检查放在运行时入口（`streamClaude` 选定运行时之后、Antigravity runtime 的 `stream` 开头）各一处，不在 IM、任务、助理各自的代码里写判断，这样以后新加入口也不会漏。被拒绝时给出说明原因的错误，不换运行时重跑。
+- [x] IM 绑定只保存「IM 聊天 → 会话 id」，运行时、服务商、模型都读会话自己的设置。`bridge_default_provider_id` / `bridge_default_model` 只作为「IM 新建会话时用的模板」，不再参与每条消息的路由判断，也不再因为绑定上记的 provider / model 和会话不一致而报 "Bridge route is stale"。
+- [x] 按 U6 / D6 落地：`/bind` 到 Antigravity 聊天时拒绝并回一句说明；全局默认是 Antigravity 时，IM 新建聊天明确报错并提示「IM 不支持 Antigravity，请在桥接设置里选择其他服务商」；`/api/tasks/schedule` 和 `ensureTaskBoundSession` 在原聊天是 Antigravity 时拒绝（Phase 7 再放开）；全局默认是 Antigravity 但 `agy` 不可用时明确报错、不回退。
+- [x] 上面每一条都有对应测试，包括反例：普通聊天 `/bind` 照常可用；Antigravity 聊天 `/bind` 被拒；从 Antigravity 聊天发起的定时任务被拒；从别的运行时发起的定时任务照常运行。
+- [x] 设置页「Harness 账号」增加 Antigravity 区块：找到的路径和版本、登录状态、套餐名（来自 `session/new` 的 `_meta.antigravity.tier`，没有会话时不显示）。
+- [x] 没装：给官方安装说明的链接。没登录：提示在终端运行 `agy`。CodePilot 里不放登录按钮。
+- [x] 首次选择 Antigravity 时一次性说明：对话数据按 Antigravity 的条款处理，训练用途的开关在 Antigravity 自己的设置里。
+- [x] 扩展页、Composer 里的记忆 / 小组件 / MCP / Skill 入口在这个运行时下显示不支持及原因，数据来自 Phase 2 定下的契约表达，不是组件里写死的判断。
+- [x] 运行时图标、名称、说明，`en.ts` 和 `zh.ts` 同步。
+- [x] 额度（D5）：只在打开设置页或点刷新时执行一次 `/usage`；`reset_time` 为 1970 的 bucket 只显示剩余比例不显示重置时间；命令失败或字段缺失就不渲染。纳入 `quota-monitoring-boundary.test.ts` 同类断言（不轮询、不读凭据文件）。
+- [x] 界面改动截图存进 `active/screenshots/`（`antigravity-phase5-harness-accounts.png`、`antigravity-phase5-runtime-settings.png`、`antigravity-phase5-extensions-matrix.png`、`antigravity-phase5-composer-capabilities.png`）。
 
 ### Phase 6 — 边界测试、guardrail、真实 smoke
 

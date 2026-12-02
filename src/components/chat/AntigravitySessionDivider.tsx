@@ -139,10 +139,10 @@ export function AntigravitySessionLostBanner({
         >
           <div className="min-w-0 flex-1">
             <div className="font-medium">
-              {lostEvent.message || t('antigravitySession.lostTitle' as TranslationKey)}
+              {t('antigravitySession.lostTitle' as TranslationKey)}
             </div>
             <div className="mt-0.5 text-status-warning-foreground/85">
-              {lostEvent.actionHint || t('antigravitySession.lostDescription' as TranslationKey)}
+              {t('antigravitySession.lostDescription' as TranslationKey)}
             </div>
             {resetError && (
               <div className="mt-1 text-destructive">{resetError}</div>

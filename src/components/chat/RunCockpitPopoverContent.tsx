@@ -39,6 +39,12 @@ import {
   computeEffectiveRuntime,
   type AgentRuntime,
 } from "@/lib/runtime/effective";
+import {
+  driverIdToRegisteredRuntimeId,
+  getRuntimeNoProjectionReason,
+  runtimeProjectsCodePilotCapabilities,
+} from "@/lib/runtime/runtime-catalog";
+import type { RuntimeId } from "@/lib/runtime/runtime-id";
 import { useOverviewData } from "@/components/settings/useOverviewData";
 import { findModelOption } from "@/lib/model-option-match";
 import type { ContextUsageData } from "@/hooks/useContextUsage";
@@ -50,7 +56,7 @@ interface RunStatusIssue {
 }
 
 interface TurnMountsDto {
-  runtimeId: "claude_code" | "codepilot_runtime" | "codex_runtime";
+  runtimeId: RuntimeId;
   recordedAt: number;
   mcps: Array<{
     name: string;
@@ -115,7 +121,7 @@ export function RunCockpitPopoverContent({
   usage,
 }: RunCockpitPopoverContentProps) {
   void upstreamModelId;
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const state = useOverviewData();
   const { status: claudeStatus } = useClaudeStatus();
   const { sessionId: panelSessionId } = usePanel();
@@ -147,12 +153,21 @@ export function RunCockpitPopoverContent({
       ? "claude-code-sdk"
       : sessionRuntimePin === "codex_runtime"
         ? "codex_runtime"
-        : sessionRuntimePin === "codepilot_runtime"
-          ? "native"
-          : null;
+        : sessionRuntimePin === "antigravity_runtime"
+          ? "antigravity_runtime"
+          : sessionRuntimePin === "codepilot_runtime"
+            ? "native"
+            : null;
   const effectiveRuntime: AgentRuntime = isNonAnthropicProvider
     ? "native"
     : sessionPinnedAgentRuntime ?? settingRuntime;
+  const effectiveRuntimeId = driverIdToRegisteredRuntimeId(effectiveRuntime);
+  const projectsCodePilotCapabilities = effectiveRuntimeId
+    ? runtimeProjectsCodePilotCapabilities(effectiveRuntimeId)
+    : true;
+  const noProjectionReason = effectiveRuntimeId
+    ? getRuntimeNoProjectionReason(effectiveRuntimeId)
+    : undefined;
 
   useEffect(() => {
     let active = true;
@@ -343,7 +358,28 @@ export function RunCockpitPopoverContent({
     </div>
   );
 
-  const turnMountsBlock = turnMountsLoaded ? (() => {
+  const turnMountsBlock = !projectsCodePilotCapabilities && noProjectionReason ? (
+    <div className="flex flex-col gap-1.5 text-xs" data-testid="turn-mounts-no-projection">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="font-medium text-foreground">
+          {t("composer.noProjectionTitle" as TranslationKey)}
+        </span>
+      </div>
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        {locale === "zh" ? noProjectionReason.zh : noProjectionReason.en}
+      </p>
+      <div className="pt-0.5">
+        <button
+          type="button"
+          onClick={() => router.push("/plugins")}
+          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+        >
+          {t("runStatus.manageExtensions" as TranslationKey)}
+          <CodePilotIcon name="external" size={10} aria-hidden />
+        </button>
+      </div>
+    </div>
+  ) : turnMountsLoaded ? (() => {
     if (!turnMounts) {
       return (
         <div className="flex flex-col gap-1.5 text-xs" data-testid="turn-mounts-section">
