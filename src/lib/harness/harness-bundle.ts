@@ -50,8 +50,10 @@
  */
 
 import type { RuntimeId } from '@/lib/runtime/runtime-id';
+import { requireRuntimeRegistration } from '@/lib/runtime/runtime-catalog';
 import {
   HARNESS_CAPABILITIES,
+  getCapabilityExposure,
   type CapabilityContract,
 } from './capability-contract';
 
@@ -221,61 +223,23 @@ export interface BuildHarnessBundleInput {
   readonly forceUnavailable?: ReadonlyMap<string, { reason: string; suggestedRuntime?: RuntimeId }>;
 }
 
-/**
- * Map RuntimeId → the `exposure` key in `CapabilityContract`. Identical
- * to the helper in `context-compiler.ts` (kept private to bundle for
- * dependency direction — compiler should ultimately consume bundle,
- * not the other way around).
- */
-function exposureKeyForRuntime(
-  runtimeId: RuntimeId,
-): 'claudecode_sdk' | 'native' | 'codex_proxy' {
-  switch (runtimeId) {
-    case 'claude_code':
-      return 'claudecode_sdk';
-    case 'codepilot_runtime':
-      return 'native';
-    case 'codex_runtime':
-      return 'codex_proxy';
-  }
-}
-
 /** Default trust boundary derivation. Tools that match the current
  *  Phase 5e P0 allowlist get `auto_safe`; everything else default
  *  `requires_approval`. Phase 5 mutationLevel will refine this. */
 function deriveTrustBoundary(
   capability: CapabilityContract,
 ): 'auto_safe' | 'requires_approval' | 'bypass_in_full_access' {
-  // Read-only capabilities — all tools are listed in PERMISSION_SAFE_TOOLS
-  // in agent-tools.ts. Mirror the classification here so the bundle's
-  // trustBoundary matches the wrapper's actual behaviour.
   const READ_ONLY_CAPS = new Set(['memory', 'widget']);
   if (READ_ONLY_CAPS.has(capability.id)) {
-    // Widget = load_widget_guidelines (read static spec) → safe.
-    // Memory = read-only search/get/recent.
     return 'auto_safe';
   }
-  // Capabilities that write filesystem / DB / shell-exec → must
-  // require approval. Phase 5 mutationLevel makes this per-tool;
-  // Phase 1 builds it at capability granularity.
   return 'requires_approval';
 }
 
-/**
- * Build the HarnessBundle for a turn. The compile step (system prompt
- * assembly, tool descriptors) still goes through `context-compiler.ts`
- * + `runtime-adapter.ts` for now; this bundle is the data envelope
- * those adapters consume.
- *
- * Throws on contract violations (executable=false without
- * perceptionHint, dangling relatedCapabilityId, etc.). Throwing is
- * deliberate — silently producing a bundle with missing perception
- * data is exactly the regression the Phase 5e plan is built against.
- */
 export function buildHarnessBundle(
   input: BuildHarnessBundleInput,
 ): HarnessBundle {
-  const exposureKey = exposureKeyForRuntime(input.runtimeId);
+  const exposureKey = requireRuntimeRegistration(input.runtimeId).exposureKey;
   const builtinMounted: BuiltinCapabilityMount[] = [];
   const unavailable: UnavailableCapability[] = [];
   const decisions: CapabilityBundleDecision[] = [];
@@ -303,7 +267,7 @@ export function buildHarnessBundle(
       // caller mounted; we follow the same rule here.
       continue;
     }
-    const exposure = cap.exposure[exposureKey];
+    const exposure = getCapabilityExposure(cap, input.runtimeId);
 
     if (exposure.kind === 'unsupported') {
       unavailable.push({

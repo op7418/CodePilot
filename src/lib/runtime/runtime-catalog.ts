@@ -30,6 +30,15 @@ export interface RuntimeRegistration {
     | 'skill_descriptor'
     | 'asset_reference'
   )[];
+  /**
+   * Required when `projectionModes` is empty: explains to users and contract
+   * tests why CodePilot does not project its built-in capabilities/extensions
+   * into this runtime.
+   */
+  readonly noProjectionReason?: {
+    readonly zh: string;
+    readonly en: string;
+  };
   readonly translationKeys: {
     readonly label: string;
     readonly description: string;
@@ -111,6 +120,29 @@ export function getRuntimeDisplayName(
   language: 'zh' | 'en',
 ): string {
   return requireRuntimeRegistration(id).displayName[language];
+}
+
+/**
+ * Whether CodePilot projects its own capabilities (prompts, MCP tools, skills,
+ * assets) into this runtime. Runtimes with `projectionModes: []` operate
+ * strictly through their own harness without CodePilot capability injection.
+ */
+export function runtimeProjectsCodePilotCapabilities(
+  id: RegisteredRuntimeId,
+): boolean {
+  return requireRuntimeRegistration(id).projectionModes.length > 0;
+}
+
+/** Registrations that participate in CodePilot capability projection. */
+export function getProjectingRuntimeRegistrations(): readonly BuiltinRuntimeRegistration[] {
+  return BUILTIN_RUNTIME_REGISTRATIONS.filter((entry) => entry.projectionModes.length > 0);
+}
+
+export function getRuntimeNoProjectionReason(
+  id: RegisteredRuntimeId,
+): { readonly zh: string; readonly en: string } | undefined {
+  const reg: RuntimeRegistration = requireRuntimeRegistration(id);
+  return reg.noProjectionReason;
 }
 
 /**

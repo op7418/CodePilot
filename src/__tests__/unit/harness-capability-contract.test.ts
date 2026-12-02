@@ -39,10 +39,17 @@ import path from 'node:path';
 import {
   HARNESS_CAPABILITIES,
   getCapability,
+  getCapabilityExposure,
+  resolveCapabilityExposureForRegistration,
   liveCapabilities,
   deferredCapabilities,
   unsupportedCapabilities,
 } from '@/lib/harness/capability-contract';
+import {
+  BUILTIN_RUNTIME_REGISTRATIONS,
+  getProjectingRuntimeRegistrations,
+  type RuntimeRegistration,
+} from '@/lib/runtime/runtime-catalog';
 import { parseAllShowWidgets } from '@/components/chat/MessageItem';
 import {
   WIDGET_SYSTEM_PROMPT as CANONICAL_WIDGET_PROMPT,
@@ -88,23 +95,57 @@ describe('HARNESS_CAPABILITIES — catalog hygiene', () => {
     }
   });
 
-  it('live capabilities have NO unsupported exposures (strict semantics)', () => {
-    // Phase 5d slice 7b (2026-05-16) — pre-fix the test accepted
-    // "live with one unsupported runtime" if at least two runtimes
-    // were wired. That permitted exactly the混合口径 the user flagged:
-    // a `live` capability that's actually missing on Codex (or any
-    // other runtime). Strict rule: status === 'live' must have
-    // EVERY declared exposure executable. If a runtime can't wire
-    // the capability, flip status to `deferred` or split it.
+  it('live capabilities have NO unsupported exposures on projecting runtimes (strict semantics)', () => {
+    // Strict rule scoped to runtimes declaring non-empty `projectionModes`:
+    // every projecting runtime must have an executable exposure for `live`
+    // capabilities. Runtimes with `projectionModes: []` (no CodePilot
+    // capability injection by design/terms) resolve to `unsupported` via
+    // `getCapabilityExposure()` with a substantive `noProjectionReason`.
+    const projecting = getProjectingRuntimeRegistrations();
+    assert.ok(projecting.length > 0, 'at least one runtime must project CodePilot capabilities');
     for (const cap of liveCapabilities()) {
-      const unsupportedRuntimes = (
-        ['claudecode_sdk', 'native', 'codex_proxy'] as const
-      ).filter((r) => cap.exposure[r].kind === 'unsupported');
+      const unsupportedRuntimes = projecting
+        .filter((reg) => getCapabilityExposure(cap, reg.id).kind === 'unsupported')
+        .map((reg) => reg.exposureKey);
       assert.equal(
         unsupportedRuntimes.length,
         0,
-        `${cap.id} is live but ${unsupportedRuntimes.join(', ')} marked unsupported. Either implement those runtimes or flip status to "deferred" / split the capability.`,
+        `${cap.id} is live but projecting runtimes [${unsupportedRuntimes.join(', ')}] marked unsupported. Either implement those runtimes or flip status to "deferred" / split the capability.`,
       );
+    }
+    for (const reg of BUILTIN_RUNTIME_REGISTRATIONS as readonly RuntimeRegistration[]) {
+      if (reg.projectionModes.length > 0) continue;
+      for (const cap of HARNESS_CAPABILITIES) {
+        const exp = resolveCapabilityExposureForRegistration(cap, reg);
+        assert.equal(exp.kind, 'unsupported', `non-projecting runtime ${reg.id} must resolve unsupported for ${cap.id}`);
+        assert.ok(
+          exp.notes && exp.notes.length > 10,
+          `non-projecting runtime ${reg.id} must supply a substantive noProjectionReason`,
+        );
+      }
+    }
+
+    // Exercise the non-projecting contract directly even before a zero-projection
+    // runtime is registered in BUILTIN_RUNTIME_REGISTRATIONS.
+    const nonProjectingReg: RuntimeRegistration = {
+      id: 'non_projecting_test_runtime',
+      displayName: { zh: '测试外部引擎', en: 'Test External Engine' },
+      integrationLevel: 'bridge',
+      driverId: 'non_projecting_test_runtime',
+      exposureKey: 'native',
+      projectionModes: [],
+      noProjectionReason: {
+        zh: '此运行时按条款不注入 CodePilot 内置能力。',
+        en: 'This runtime does not project CodePilot built-in capabilities by design.',
+      },
+      translationKeys: { label: 'test.label', description: 'test.desc' },
+      icon: 'codepilot',
+      packagedRegistration: 'explicit',
+    };
+    for (const cap of liveCapabilities()) {
+      const exp = resolveCapabilityExposureForRegistration(cap, nonProjectingReg);
+      assert.equal(exp.kind, 'unsupported');
+      assert.equal(exp.notes, nonProjectingReg.noProjectionReason!.en);
     }
   });
 });
@@ -580,16 +621,15 @@ describe('Media-bearing capabilities declare a MediaPreview render path', () => 
 // ─────────────────────────────────────────────────────────────────────
 
 describe('Deferred / unsupported capabilities have honest exposure shapes', () => {
-  it('deferred capabilities have at least ONE runtime marked unsupported (otherwise they are actually live)', () => {
+  it('deferred capabilities have at least ONE projecting runtime marked unsupported (otherwise they are actually live)', () => {
+    const projecting = getProjectingRuntimeRegistrations();
     for (const cap of deferredCapabilities()) {
-      const anyUnsupported = [
-        cap.exposure.claudecode_sdk,
-        cap.exposure.native,
-        cap.exposure.codex_proxy,
-      ].some((e) => e.kind === 'unsupported');
+      const anyUnsupported = projecting.some(
+        (reg) => getCapabilityExposure(cap, reg.id).kind === 'unsupported',
+      );
       assert.ok(
         anyUnsupported,
-        `${cap.id} is deferred but every exposure is wired — should be flipped to 'live'`,
+        `${cap.id} is deferred but every projecting exposure is wired — should be flipped to 'live'`,
       );
     }
   });

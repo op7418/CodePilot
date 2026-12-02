@@ -46,7 +46,12 @@
 
 import type { RuntimeId } from '@/lib/runtime/runtime-id';
 import {
+  requireRuntimeRegistration,
+  runtimeProjectsCodePilotCapabilities,
+} from '@/lib/runtime/runtime-catalog';
+import {
   HARNESS_CAPABILITIES,
+  getCapabilityExposure,
   type CapabilityContract,
 } from './capability-contract';
 import {
@@ -282,46 +287,13 @@ function estimateTokens(text: string): number {
  */
 const CODEX_BRIDGE_STEP_LIMIT = 8;
 
-/** Map `RuntimeId` (canonical runtime label) → the
- *  `capability.exposure` key (machine-friendly exposure-method label).
- *  These intentionally differ: RuntimeId is product-facing; exposure
- *  keys describe HOW each runtime hosts the capability. */
-function exposureKeyForRuntime(
-  runtimeId: RuntimeId,
-): 'claudecode_sdk' | 'native' | 'codex_proxy' {
-  switch (runtimeId) {
-    case 'claude_code':
-      return 'claudecode_sdk';
-    case 'codepilot_runtime':
-      return 'native';
-    case 'codex_runtime':
-      return 'codex_proxy';
-  }
-}
-
-/** Resolve the capability set the compiler will consider. */
-function resolveEnabledCapabilities(
-  enabled: ReadonlySet<string> | null,
-): readonly CapabilityContract[] {
-  if (enabled === null) {
-    // Default = every live capability. Caller can override.
-    return HARNESS_CAPABILITIES.filter((c) => c.status === 'live');
-  }
-  return HARNESS_CAPABILITIES.filter((c) => enabled.has(c.id));
-}
-
-/** Build a capability fragment from a contract entry. Returns null if
- *  the runtime's exposure for this capability is `unsupported` — in
- *  that case the capability is not exposed in this runtime. */
 function buildCapabilityFragment(
   cap: CapabilityContract,
-  exposureKey: 'claudecode_sdk' | 'native' | 'codex_proxy',
+  runtimeId: RuntimeId,
 ): CapabilityFragment | null {
-  const exposure = cap.exposure[exposureKey];
+  const exposure = getCapabilityExposure(cap, runtimeId);
   if (exposure.kind === 'unsupported') return null;
   if (cap.systemPromptFragment.length === 0) return null;
-  // Fragment id = `cap.<id>.systemPrompt`. Stable across runtimes so
-  // dedup across calls (e.g. a future composite compile) is trivial.
   return {
     kind: 'capability',
     fragmentId: `cap.${cap.id}.systemPrompt`,
@@ -472,8 +444,19 @@ function detectWireFormatDuplication(
 // Compiler
 // ─────────────────────────────────────────────────────────────────────
 
+/** Resolve the capability set the compiler will consider. */
+function resolveEnabledCapabilities(
+  enabled: ReadonlySet<string> | null,
+): readonly CapabilityContract[] {
+  if (enabled === null) {
+    return HARNESS_CAPABILITIES.filter((c) => c.status === 'live');
+  }
+  return HARNESS_CAPABILITIES.filter((c) => enabled.has(c.id));
+}
+
 export function compileContext(input: CompilerInput): CompiledContext {
-  const exposureKey = exposureKeyForRuntime(input.runtimeId);
+  const exposureKey = requireRuntimeRegistration(input.runtimeId).exposureKey;
+  const projectsCapabilities = runtimeProjectsCodePilotCapabilities(input.runtimeId);
   const enabled = resolveEnabledCapabilities(input.enabledCapabilities);
 
   const capabilityFragments: CapabilityFragment[] = [];
@@ -495,7 +478,7 @@ export function compileContext(input: CompilerInput): CompiledContext {
       });
       continue;
     }
-    const exposure = cap.exposure[exposureKey];
+    const exposure = getCapabilityExposure(cap, input.runtimeId);
     if (exposure.kind === 'unsupported') {
       decisions.push({
         capabilityId: cap.id,
@@ -505,7 +488,7 @@ export function compileContext(input: CompilerInput): CompiledContext {
       continue;
     }
     // Capability fragment
-    const fragment = buildCapabilityFragment(cap, exposureKey);
+    const fragment = buildCapabilityFragment(cap, input.runtimeId);
     if (fragment) {
       if (seenFragmentIds.has(fragment.fragmentId)) {
         dedupedFragments.push(fragment.fragmentId);
@@ -579,8 +562,11 @@ export function compileContext(input: CompilerInput): CompiledContext {
     );
   }
 
-  // Memory fragments (from pre-fetched snapshot).
-  const memoryFragments = buildMemoryFragments(input.assistantMemory);
+  // Memory fragments (from pre-fetched snapshot) — never projected into
+  // runtimes with `projectionModes: []`.
+  const memoryFragments = projectsCapabilities
+    ? buildMemoryFragments(input.assistantMemory)
+    : [];
 
   // Workspace fragments — Phase 2 minimum: none. Future phases will
   // populate from workspace hooks / rules pre-fetched by caller.

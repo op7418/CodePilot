@@ -93,6 +93,12 @@ import { MEMORY_SEARCH_SYSTEM_PROMPT, MEMORY_WRITE_SYSTEM_PROMPT } from '@/lib/m
 import { NOTIFICATION_MCP_SYSTEM_PROMPT } from '@/lib/notification-mcp';
 import { MEDIA_CAPABILITY_SYSTEM_PROMPT } from '@/lib/media-capability-prompt';
 import { DASHBOARD_MCP_SYSTEM_PROMPT } from '@/lib/dashboard-mcp';
+import {
+  requireRuntimeRegistration,
+  type RegisteredRuntimeId,
+  type RuntimeExposureKey,
+  type RuntimeRegistration,
+} from '@/lib/runtime/runtime-catalog';
 
 // ─────────────────────────────────────────────────────────────────────
 // Types
@@ -100,19 +106,19 @@ import { DASHBOARD_MCP_SYSTEM_PROMPT } from '@/lib/dashboard-mcp';
 
 export type CapabilityStatus =
   /**
-   * Phase 5d slice 7b (2026-05-16) — strict semantics:
+   * Phase 5d slice 7b (2026-05-16) + non-projecting runtime revision (2026-12-02):
    *
-   *   `live` REQUIRES every declared runtime exposure to be
-   *   executable. No exposure may have `kind: 'unsupported'`. The
-   *   tool names listed under `toolNames` must actually register in
-   *   every wired runtime (drift test enforces this; no `notes`-based
-   *   exceptions).
+   *   `live` REQUIRES every runtime declaring non-empty `projectionModes`
+   *   in `runtime-catalog.ts` to have an executable exposure (`kind !==
+   *   'unsupported'`). Tool names listed under `toolNames` must actually
+   *   register in every wired runtime (drift test enforces this; no
+   *   `notes`-based exceptions).
    *
-   *   Pre-strict semantics let one runtime fall back to `unsupported`
-   *   while the capability was still flagged `live` — that was the
-   *   mixed口径 the user flagged. Strict mode forces the catalog
-   *   author to either fix the missing runtime exposure or split the
-   *   capability so each `live` entry maps to a coherent surface.
+   *   Runtimes with `projectionModes: []` (e.g. external harnesses where
+   *   CodePilot does not inject prompts, tools, or MCPs by terms/design)
+   *   are intentionally non-projecting: they resolve to `unsupported` via
+   *   `getCapabilityExposure()` with the runtime's fixed `noProjectionReason`
+   *   and do NOT downgrade `live` capabilities to `deferred`.
    */
   | 'live'
   /**
@@ -185,7 +191,7 @@ export interface CapabilityContract {
    *  MUST match the actual function names the model can call (the
    *  registered MCP tools / AI SDK tool keys / bridge tool keys). */
   readonly toolNames: readonly string[];
-  readonly exposure: {
+  readonly exposure: Readonly<Partial<Record<RuntimeExposureKey, RuntimeExposure>>> & {
     readonly claudecode_sdk: RuntimeExposure;
     readonly native: RuntimeExposure;
     readonly codex_proxy: RuntimeExposure;
@@ -571,4 +577,40 @@ export function deferredCapabilities(): readonly CapabilityContract[] {
 
 export function unsupportedCapabilities(): readonly CapabilityContract[] {
   return HARNESS_CAPABILITIES.filter((c) => c.status === 'unsupported');
+}
+
+/**
+ * Resolve the effective exposure of a capability for a runtime registration.
+ *
+ * - For runtimes with `projectionModes: []`, always returns `unsupported`
+ *   carrying the runtime's declared `noProjectionReason` (never injects).
+ * - For projecting runtimes (`projectionModes.length > 0`), reads the
+ *   declared `exposure[exposureKey]` entry and fails closed if missing.
+ */
+export function resolveCapabilityExposureForRegistration(
+  cap: CapabilityContract,
+  reg: RuntimeRegistration,
+): RuntimeExposure {
+  if (reg.projectionModes.length === 0) {
+    return {
+      kind: 'unsupported',
+      notes:
+        reg.noProjectionReason?.en
+        ?? `Runtime "${reg.id}" does not project CodePilot built-in capabilities.`,
+    };
+  }
+  const declared = cap.exposure[reg.exposureKey];
+  if (!declared) {
+    throw new Error(
+      `Capability "${cap.id}" is missing exposure entry for projecting runtime "${reg.id}" (${reg.exposureKey}).`,
+    );
+  }
+  return declared;
+}
+
+export function getCapabilityExposure(
+  cap: CapabilityContract,
+  runtimeId: RegisteredRuntimeId,
+): RuntimeExposure {
+  return resolveCapabilityExposureForRegistration(cap, requireRuntimeRegistration(runtimeId));
 }

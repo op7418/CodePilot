@@ -27,10 +27,12 @@
 import { RUNTIME_IDS, type RuntimeId } from '@/lib/runtime/runtime-id';
 import {
   getRuntimeDisplayName,
-  requireRuntimeRegistration,
+  getRuntimeNoProjectionReason,
+  runtimeProjectsCodePilotCapabilities,
 } from '@/lib/runtime/runtime-catalog';
 import {
   HARNESS_CAPABILITIES,
+  getCapabilityExposure,
   type CapabilityContract,
 } from './capability-contract';
 import {
@@ -105,34 +107,14 @@ export interface CapabilityMatrixCell {
 
 const ALL_RUNTIMES: readonly RuntimeId[] = RUNTIME_IDS;
 
-function exposureKey(
-  runtimeId: RuntimeId,
-): 'claudecode_sdk' | 'native' | 'codex_proxy' {
-  return requireRuntimeRegistration(runtimeId).exposureKey;
-}
-
 function runtimeDisplayName(runtimeId: RuntimeId): string {
   return getRuntimeDisplayName(runtimeId, 'en');
 }
 
-/**
- * Find ALL Runtimes where a given capability has an executable
- * exposure. Pre-fix (round 7 user feedback) this scoped to
- * `cap.status === 'live'`, which incorrectly hid the fact that
- * `dashboard` / `cli_tools` (both `status: 'deferred'`) still have
- * working `ai_sdk_tool` / `mcp_server` exposures on ClaudeCode +
- * Native — only the Codex bridge is missing. Top-level `status` is
- * the **product** decision about whether to formally promise the
- * capability; per-runtime executability is what the user actually
- * cares about in the Settings clipboard.
- *
- * Returns the list in ALL_RUNTIMES order so the first entry is the
- * default "suggested switch-to" Runtime.
- */
 function executableRuntimes(cap: CapabilityContract): readonly RuntimeId[] {
   const out: RuntimeId[] = [];
   for (const r of ALL_RUNTIMES) {
-    if (cap.exposure[exposureKey(r)].kind !== 'unsupported') out.push(r);
+    if (getCapabilityExposure(cap, r).kind !== 'unsupported') out.push(r);
   }
   return out;
 }
@@ -213,7 +195,23 @@ function deriveCell(
   runtimeId: RuntimeId,
   cap: CapabilityContract,
 ): CapabilityMatrixCell {
-  const exposure = cap.exposure[exposureKey(runtimeId)];
+  const exposure = getCapabilityExposure(cap, runtimeId);
+
+  if (!runtimeProjectsCodePilotCapabilities(runtimeId)) {
+    const suggested = firstExecutableRuntime(cap);
+    const reason = getRuntimeNoProjectionReason(runtimeId);
+    return {
+      runtimeId,
+      capabilityId: cap.id,
+      displayName: cap.displayName,
+      status: 'unavailable',
+      statusLine:
+        reason?.zh
+        ?? `${runtimeDisplayName(runtimeId)} 不注入 CodePilot 内置能力。`,
+      toolNames: [],
+      ...(suggested ? { suggestedRuntime: suggested } : {}),
+    };
+  }
 
   if (exposure.kind === 'unsupported') {
     const suggested = firstExecutableRuntime(cap);
