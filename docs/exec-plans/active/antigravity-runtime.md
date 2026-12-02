@@ -2,7 +2,7 @@
 
 > 创建时间：2026-12-02
 > 最后更新：2026-12-02
-> 状态：🔄 Phase 4（会话持久化、`session/resume` 续接、丢失会话提示与用户确认新会话分界）完成（2026-12-02）；Phase 5 待确认后开始
+> 状态：🔄 Phase 4（会话持久化、`session/resume` 续接、丢失会话提示与用户确认新会话分界）完成（2026-12-02）；Phase 5 可以开始（IM / 定时任务入口策略已定，见 U6、U7、D6）
 > 协议事实与帧样本：[docs/research/antigravity-acp-poc/](../../research/antigravity-acp-poc/README.md)
 > 条款依据：[external-facts.md](../../external-facts.md)「Google Antigravity 条款」与「Antigravity CLI `agy` 1.5.21」
 
@@ -61,6 +61,8 @@
 | U3 | 提供「完全访问」档位，对应 Antigravity 的 Turbo | 用官方参数 `--dangerously-skip-permissions` 启动 `agy acp`（官方文档：等同 `toolPermission: always-proceed`，即 Turbo）。已实测在 ACP 下生效，全程不再请求权限。见 Phase 3 |
 | U4 | 助理只用 CodePilot 自研运行时 | 现有 guardrail 已经这样规定，Phase 2 补一条 Antigravity 的回归断言 |
 | U5 | 定时任务可以通过 ACP 启动 Antigravity 会话 | 新增 Phase 7。沿用现有规则「定时任务跟随会话的运行时」 |
+| U6 | Antigravity 会话不进 IM | IM 不能新建 Antigravity 会话，也不能 `/bind` 到 Antigravity 聊天；全局默认是 Antigravity 时，IM 新建聊天明确报错，不悄悄换成别的运行时。见 Phase 5 |
+| U7 | 参照 T3 Code / Amp：会话是唯一的核心对象，IM 和定时任务只是入口 | IM 绑定只存「IM 聊天 → 会话 id」，路由读会话自己的；每个运行时声明自己接受哪些入口，在运行时入口统一检查（Phase 5）。定时任务的会话模式和统一的路由切换决策放在 Phase 8。调研记录在 `~/Documents/code/agent-client-research/README.md`（仓库外） |
 
 ## 仍按默认值执行的取舍
 
@@ -73,6 +75,7 @@
 | D3 | 「只读规划」 | 对应 `agy` 的 `plan` 模式，先实测确实不写文件、不跑命令；不是只读就不提供 |
 | D4 | IM 桥接、子 Agent | 首版不开放 |
 | D5 | 额度展示 | 做，放在 Phase 5：打开设置页或点刷新时跑一次 `agy -p "/usage" --output-format json`，不轮询。只显示 Gemini 那一组 |
+| D6 | 全局默认是 Antigravity 但 `agy` 不可用 | 明确报错，不回退到其他运行时，和已固定在 Antigravity 上的会话保持一致 |
 
 ## 给实施者
 
@@ -93,6 +96,7 @@
 | 5 | 设置页、能力说明、文案、额度 | 📋 待开始 | Harness 账号区块；不支持的能力有说明 |
 | 6 | 边界测试、guardrail、真实 smoke | 📋 待开始 | 9 项 smoke 记录在案 |
 | 7 | 定时任务 | 📋 待开始 | 到点自动在 Antigravity 会话里跑一轮 |
+| 8 | 定时任务会话模式、统一路由切换决策 | 📋 待开始 | 任务可选新会话 / 续接 / 每次新上下文；换运行时、模型、档位的结果在所有入口一致 |
 
 ## 执行清单
 
@@ -118,7 +122,7 @@
 - [x] `resolveRuntime` 增加显式分支：会话归属 Antigravity 但 `agy` 不可用时报错，不回退。
 - [x] `continuation-policy.ts`：换模型 `in_session`，`contextImport: 'unsupported'`。只有一个虚拟服务商，不存在换服务商。
 - [x] `runtime-compat.ts` 与 `src/types/index.ts` 增加 `antigravity_account` tier；`route-validation.ts` 只允许它出现在 Antigravity 运行时下，也不允许其他服务商进入 Antigravity 运行时。更新 Runtime.md §2.2 命中表。
-- [x] 助理（引导、签到、心跳）的路由解析排除 Antigravity（U4），补进 `assistant-runtime-boundary.test.ts`。IM 桥接和子 Agent 首版同样排除（D4）。定时任务在 Phase 7 之前也先排除。
+- [x] 助理（引导、签到、心跳）的路由解析排除 Antigravity（U4），补进 `assistant-runtime-boundary.test.ts`。IM 桥接和子 Agent 首版同样排除（D4）。定时任务在 Phase 7 之前也先排除。（2026-12-02 审查：IM 的 `/bind` 和定时任务执行路径没有被拦住，补在 Phase 5。）
 - [x] 模型过滤（U2）：只放行 id 以 `gemini-` 开头的条目，过滤放在服务端路由校验和模型列表两处，不只在界面上隐藏。测试用握手样本断言 Claude 两个模型不出现、手工指定 Claude 模型 id 的路由被拒绝。
 - [x] 模型列表来源：有会话时用 `session/new` / `session/resume` 返回的 `configOptions`；还没有会话时用 `agy models`。已采 `agy models` 输出样本（`fixtures/cli-models.tsv`），非 TTY stdout 为稳定两列 TSV（`<modelId>\t<Display Name>`），不写死模型表。
 - [x] 确认空会话会不会留在用户的 Antigravity 历史里：已实测（2026-12-02）仅调用 `session/new` 不发 `session/prompt` **会**持久化进 `agy conversations list`（实测后已清理），因此绝不为获取模型列表创建空会话，无会话时仅通过 `agy models` 获取。
@@ -166,7 +170,14 @@
 
 动手前读 `docs/design.md` 和 `docs/guardrails/i18n.md`。
 
-- [ ] 设置页「Harness 账号」增加 Antigravity 区块：找到的路径和版本、登录状态、套餐名（来自 `session/new` 的 `_meta.antigravity.tier`，没有会话时不显示）。在开放设置页把 Antigravity 设为全局默认运行时之前，先明确两项策略：（a）全局默认设为 Antigravity 但 `agy` 不可用时是回退还是 fail closed；（b）全局默认设为 Antigravity 时 IM 桥接与定时任务（Phase 7 前）是回退到其他可用运行时还是显式报错。
+- [ ] 先补入口拦截（2026-12-02 审查发现 Phase 2 的「IM / 定时任务先排除」只拦住了一部分）：
+  - IM 的 `/bind <session_id>`（`bindToSession`）不检查运行时，绑到 Antigravity 聊天后 IM 消息会被转给 `agy`，违反 U6。
+  - 定时任务的执行路径 `ensureTaskBoundSession` 不经过 `resolveAutomaticSessionRoute`，原聊天是 Antigravity 时会直接建 Antigravity 任务会话去跑，而 Phase 7 的「权限一律拒绝、每次一轮」还没实现。
+- [ ] 每个运行时在 `runtime-catalog.ts` 里声明自己接受哪些调用场景（`callScene`）。Antigravity 首版只接受 `interactive_chat`，Phase 7 再加 `scheduled_task`。检查放在运行时入口（`streamClaude` 选定运行时之后、Antigravity runtime 的 `stream` 开头）各一处，不在 IM、任务、助理各自的代码里写判断，这样以后新加入口也不会漏。被拒绝时给出说明原因的错误，不换运行时重跑。
+- [ ] IM 绑定只保存「IM 聊天 → 会话 id」，运行时、服务商、模型都读会话自己的设置。`bridge_default_provider_id` / `bridge_default_model` 只作为「IM 新建会话时用的模板」，不再参与每条消息的路由判断，也不再因为绑定上记的 provider / model 和会话不一致而报 "Bridge route is stale"。
+- [ ] 按 U6 / D6 落地：`/bind` 到 Antigravity 聊天时拒绝并回一句说明；全局默认是 Antigravity 时，IM 新建聊天明确报错并提示「IM 不支持 Antigravity，请在桥接设置里选择其他服务商」；`/api/tasks/schedule` 和 `ensureTaskBoundSession` 在原聊天是 Antigravity 时拒绝（Phase 7 再放开）；全局默认是 Antigravity 但 `agy` 不可用时明确报错、不回退。
+- [ ] 上面每一条都有对应测试，包括反例：普通聊天 `/bind` 照常可用；Antigravity 聊天 `/bind` 被拒；从 Antigravity 聊天发起的定时任务被拒；从别的运行时发起的定时任务照常运行。
+- [ ] 设置页「Harness 账号」增加 Antigravity 区块：找到的路径和版本、登录状态、套餐名（来自 `session/new` 的 `_meta.antigravity.tier`，没有会话时不显示）。
 - [ ] 没装：给官方安装说明的链接。没登录：提示在终端运行 `agy`。CodePilot 里不放登录按钮。
 - [ ] 首次选择 Antigravity 时一次性说明：对话数据按 Antigravity 的条款处理，训练用途的开关在 Antigravity 自己的设置里。
 - [ ] 扩展页、Composer 里的记忆 / 小组件 / MCP / Skill 入口在这个运行时下显示不支持及原因，数据来自 Phase 2 定下的契约表达，不是组件里写死的判断。
@@ -209,13 +220,28 @@
 - [ ] `agy` 不可用或未登录时任务记为失败并写明原因，不换运行时重跑。
 - [ ] contract test：用样本回放「定时触发 → 权限请求 → 自动拒绝 → turn 结束」；真实 smoke 跑一次到点执行并记入下表。
 
+### Phase 8 — 定时任务的会话模式、统一的路由切换决策
+
+这一阶段不只影响 Antigravity，会改到所有运行时的定时任务和换路由逻辑，所以放在最后，单独验收。参照 T3 Code：`packages/contracts/src/scheduledTask.ts`（`threadMode`）、`apps/server/src/scheduledTasks/ScheduledTaskService.ts:1103-1186`、`apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.ts`。动手前读 `docs/guardrails/Runtime.md`、`AssistantWorkspace.md`、`DatabaseSchema.md`、`PermissionBoundary.md`。
+
+- [ ] 定时任务增加「会话模式」（只增不删的迁移），三种：
+  - 新会话：每次运行都新建一个任务会话。
+  - 续接：一直用同一个任务会话，带着上下文继续。现有任务全部迁移成这一种，因为现在的行为就是「第一次运行建任务会话，之后复用」。
+  - 每次新上下文：同一个任务会话，但每次运行都让底层运行时从空上下文开始。Antigravity 下就是清掉 `antigravity_session_id` 后 `session/new`，不重放任何历史。
+- [ ] 任务上保存的路由（运行时、服务商、模型）只在新建任务会话时使用。绑定了会话的任务每次运行都跟随这个会话当前的路由，不再在运行时复制原聊天的运行时。
+- [ ] 任务的权限档位不能高于创建它的那个会话；创建后用户在会话里调高档位，也不自动带给任务。
+- [ ] 每次到点生成一个幂等的运行 key（任务 id + 计划触发时间），重复触发不会重复执行。
+- [ ] 把「换运行时 / 换服务商 / 换模型 / 换权限档位 / 换工作目录」收敛成一个纯函数，输入当前和目标路由、运行时声明的能力，输出五种之一：继续用原会话、在会话里换模型、重启后续接、新建会话并带交接摘要、拒绝。`continuation-policy.ts` 里的 `routeChangeMode` / `runtimeRefToClearForRouteChange`，以及 `/route` 接口、handoff、chat route、IM、任务运行里各自的判断都改为调用它。
+- [ ] Antigravity 在这个函数里只会得到「继续用原会话」「在会话里换模型」「拒绝」三种，永远不会得到「带交接摘要」（违反合规边界第 7 行）。换工作目录时的处理按「风险与未知」里 `resume-different-cwd` 的实测结论决定，并写进测试。
+- [ ] 测试：决策函数对每个运行时、每种变化各有一条用例；三种会话模式各跑一次到点执行；现有任务迁移后行为不变（反例：迁移前后同一个任务连续两次运行，复用的是同一个任务会话）。
+
 ## 风险与未知
 
 - **协议漂移**：样本只代表 `agy` 1.5.21。`agy` 自己会升级，CodePilot 管不了版本。对策是握手时校验版本、未识别事件不丢、每次适配新版本先重新采样再改代码。
 - **条款解释**：`systemPrompt.append` 是否算受支持的扩展方式没有核实，计划不用。无人值守使用在条款原文里是允许的（headless），但 Google 员工的论坛说法偏向交互式场景，所以定时任务放在最后一个阶段，并且每次只发一个 turn、不代答允许。
 - **「完全访问」跨进程恢复（已双向验证）**：带参数进程 ↔ 普通进程两个方向的 `session/resume` 均已于 2026-12-02 实测通过（`resume-across-flagged-and-plain-process.ndjson`、`resume-plain-to-skip-permissions.ndjson`），上下文完整保留，允许在非 turn 期间中途切入/切出「完全访问」。
 - **未登录路径没测过**：错误形状是文档和论坛里的说法（`-32000 Authentication required` 已在客户端与单测中按该形状分类），真实未登录帧采样及未登录时 `agy models` 的 stdout/stderr/退出码形状仍需在独立未登录环境完成（当前开发机已登录个人账号，按合规边界不修改其登录态）。
-- **全局默认设为 Antigravity 时的退化与自动任务路由**：当前设置页尚未开放把 Antigravity 设为全局默认运行时；如果通过底层配置设为全局默认，当前 `resolveRuntime` 在 `agy` 不可用时会与 Codex 一致继续回退，而 IM 桥接与定时任务在 `automatic-session-route.ts` 中会直接报错拒绝。Phase 5 开放设置页全局默认选项前需拍板这两处行为。
+- **全局默认设为 Antigravity 时的退化与自动任务路由（已定，2026-12-02）**：`agy` 不可用时明确报错、不回退（D6）；IM 新建聊天明确报错（U6）；定时任务在 Phase 7 之前拒绝从 Antigravity 聊天创建或运行。全部在 Phase 5 落地。
 - **取消时对挂起权限请求的回应语义**：`agy` 1.5.21 实测（`cancel-during-permission.ndjson`）收到 `session/cancel` 后直接结束 turn 并返回 `stopReason: "cancelled"`，不要求客户端再回应挂起的 `session/request_permission`，当前 Phase 1 按此实现并抑制回应。但 ACP 规范要求取消时对挂起的权限请求回 `{ outcome: { outcome: "cancelled" } }`，未来 `agy` 升级若改为等待该回应可能导致 turn 挂起。Phase 3 接权限桥时重新评估是否需要补充 `cancelled` outcome 并重新采样验证。
 - **空闲回收后的会话续接（已在 Phase 4 实现）**：`AntigravityProcessManager` 在无活跃 turn/RPC 满 5 分钟后会关闭 stdin 回收进程，不因存在空闲的 ACP 会话而常驻进程。Phase 4 已将「进程因空闲被回收」「进程意外退出」与「应用重启」统一为同一条冷续接路径：下次发送时按需拉起新进程并对落库的 `antigravity_session_id` 调 `session/resume`（真实重启 smoke 留待 Phase 6）。
 - **切走再切回 Antigravity 时的上下文边界**：在同一个聊天里把运行时从 Antigravity 切到其他运行时后再切回，CodePilot 保留 `antigravity_session_id`（不清空，且按合规边界不重放数据库历史），因此切回后会 `session/resume` 切走前的 `agy` 会话，中间在其他运行时里的对话不会进入 `agy` 上下文（与 Codex 一致）。
