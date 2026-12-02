@@ -72,8 +72,8 @@
 - 权限走 `session/request_permission`，选项只有 `allow_once` 和 `reject_once`。工作区内读文件不请求权限。拒绝后该 turn 直接以 `end_turn` 结束，没有后续模型文本。
 - 取消用 `session/cancel` 通知，`session/prompt` 返回 `stopReason: "cancelled"`；挂起的权限请求不需要回应。
 - `session/resume` 跨进程可用，不重放历史；`session/load` 会把全部历史重放成 `user_message_chunk` / `agent_message_chunk`。两者都保留上下文。2026-12-02 边界实测：
-  - 传入不存在的 ID 或已用 `agy conversations clean` 删除的会话 ID，`session/resume` 均返回 `{ code: -32603, message: "Failed to read session <sessionId>; retry, or load it with session/load" }`（样本 `resume-nonexistent-session.ndjson`、`resume-deleted-session.ndjson`）。
-  - 传入与创建时不同的现存 `cwd` 时，`session/resume` 成功，返回相同的 `sessionId` 且完整保留上下文（样本 `resume-different-cwd.ndjson`）。
+  - 传入不存在的 ID 或已用 `agy conversations clean` 删除的会话 ID，`session/resume` 均返回 `{ code: -32603, message: "Failed to read session <sessionId>; retry, or load it with session/load" }`（样本 `resume-nonexistent-session.ndjson`、`resume-deleted-session.ndjson`）；错误文案带 `retry`，说明 `agy` 本身对「暂时读取失败」与「会话不存在」返回同一错误形状。
+  - 传入与创建时不同的现存 `cwd` 时，`session/resume` 成功，返回相同的 `sessionId` 且完整保留上下文（样本 `resume-different-cwd.ndjson`）。副作用：`agy` 会带着旧目录里记住的路径与文件上下文在新目录中继续执行。
 - `session/list` 返回该账号在本机的全部会话，包括用户在终端里建的，不按客户端区分。
 - 同一个 `agy acp` 进程可以并行跑多个会话的 turn，事件按 `sessionId` 区分。
 - 每个 turn 推送 `usage_update { used, size }`（size 实测 1048576）和 harness 自动生成的会话标题 `session_info_update { title }`；`session/prompt` 响应带 input / output / cached / thought token 数，没有金额。最小 turn 约 15.6K input tokens。

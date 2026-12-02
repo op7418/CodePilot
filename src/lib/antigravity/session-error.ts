@@ -7,9 +7,9 @@
  */
 
 export const ANTIGRAVITY_SESSION_NOT_FOUND_CODE = 'ANTIGRAVITY_SESSION_NOT_FOUND' as const;
-export const ANTIGRAVITY_SESSION_NOT_FOUND_MESSAGE = 'Antigravity 里的这段会话找不到了';
+export const ANTIGRAVITY_SESSION_NOT_FOUND_MESSAGE = '无法读取 Antigravity 里的这段会话';
 export const ANTIGRAVITY_SESSION_NOT_FOUND_HINT =
-  '可以在当前聊天里开启一段新的 Antigravity 会话（不带旧历史），或新建聊天。';
+  '可能是临时读取失败，也可能是会话已不存在。请先重发一次重试；若仍无法恢复，再在当前聊天开启新的 Antigravity 会话（不带旧历史），或新建聊天。';
 
 export interface AntigravitySessionNotFoundPayload {
   readonly code: typeof ANTIGRAVITY_SESSION_NOT_FOUND_CODE;
@@ -31,17 +31,17 @@ export class AntigravitySessionNotFoundError extends Error {
 }
 
 /**
- * Narrow classifier for `session/resume` JSON-RPC errors that mean the
- * persisted session is actually missing/unreadable in `agy`.
+ * Strict classifier for `session/resume` JSON-RPC errors that indicate `agy`
+ * could not read the persisted session.
  *
- * Grounded in real `agy` 1.5.21 wire captures (`resume-nonexistent-session.ndjson`,
- * `resume-deleted-session.ndjson`), which both return:
+ * Strictly grounded in real `agy` 1.5.21 wire captures
+ * (`resume-nonexistent-session.ndjson`, `resume-deleted-session.ndjson`),
+ * which both return:
  *   `{ code: -32603, message: "Failed to read session <id>; retry, or load it with session/load" }`
  *
- * Deliberately rejects generic `-32603` internal errors (e.g. upstream
- * timeouts, transient I/O errors), `-32602` unrelated parameter errors (e.g.
- * unknown model ID), and `-32000` auth errors so temporary failures remain
- * retryable without pushing the user to discard their Antigravity context.
+ * Intentionally avoids speculative regexes (which could misclassify unrelated
+ * errors such as "Failed to set option for session X: unknown option"). New
+ * shapes should only be added after capturing a real fixture.
  */
 export function isAntigravitySessionNotFoundRpcError(
   code: number,
@@ -51,16 +51,7 @@ export function isAntigravitySessionNotFoundRpcError(
     return false;
   }
   const trimmed = message.trim();
-  if (code === -32603 && /^Failed to read session\b/i.test(trimmed)) {
-    return true;
-  }
-  if (/\bsession\b[^.\n]*\b(?:not found|does not exist|no such|missing|deleted|unknown)\b/i.test(trimmed)) {
-    return true;
-  }
-  if (/\b(?:unknown|missing|invalid)\s+session(?:\s+id)?\b/i.test(trimmed)) {
-    return true;
-  }
-  return false;
+  return code === -32603 && /^Failed to read session\b/i.test(trimmed);
 }
 
 export function formatAntigravitySessionNotFoundPayload(details?: string): string {

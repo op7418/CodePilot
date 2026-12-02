@@ -1862,8 +1862,8 @@ const zh: Record<TranslationKey, string> = {
   'runtimeSwitchMarker.followGlobal': '跟随全局',
   // Antigravity Runtime Phase 4 — session resume & fresh-session boundary.
   'antigravitySession.newSessionDivider': 'Antigravity 新会话 · 不含上方历史',
-  'antigravitySession.lostTitle': 'Antigravity 里的这段会话找不到了',
-  'antigravitySession.lostDescription': '可以在当前聊天里开启一段新的 Antigravity 会话（不带旧历史），或新建聊天。',
+  'antigravitySession.lostTitle': '无法读取 Antigravity 里的这段会话',
+  'antigravitySession.lostDescription': '可能是临时读取失败，也可能是会话已不存在。请先重发一次重试；若仍无法恢复，再在当前聊天开启新的 Antigravity 会话（不带旧历史），或新建聊天。',
   'antigravitySession.startNewSession': '开启新的 Antigravity 会话',
   'antigravitySession.startingNewSession': '正在开启…',
   'antigravitySession.dismiss': '暂不处理',

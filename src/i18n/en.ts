@@ -1891,8 +1891,8 @@ const en = {
   'runtimeSwitchMarker.followGlobal': 'Follow global',
   // Antigravity Runtime Phase 4 — session resume & fresh-session boundary.
   'antigravitySession.newSessionDivider': 'New Antigravity session · prior history not included',
-  'antigravitySession.lostTitle': 'This session could not be found in Antigravity',
-  'antigravitySession.lostDescription': 'You can start a new Antigravity session in this chat (without prior history), or open a new chat.',
+  'antigravitySession.lostTitle': 'Could not read this session in Antigravity',
+  'antigravitySession.lostDescription': 'This may be a temporary read failure or the session may no longer exist. Send again to retry first; if it still fails, start a new Antigravity session in this chat (without prior history) or open a new chat.',
   'antigravitySession.startNewSession': 'Start new Antigravity session',
   'antigravitySession.startingNewSession': 'Starting…',
   'antigravitySession.dismiss': 'Dismiss',

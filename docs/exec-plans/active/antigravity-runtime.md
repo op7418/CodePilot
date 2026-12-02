@@ -219,6 +219,7 @@
 - **取消时对挂起权限请求的回应语义**：`agy` 1.5.21 实测（`cancel-during-permission.ndjson`）收到 `session/cancel` 后直接结束 turn 并返回 `stopReason: "cancelled"`，不要求客户端再回应挂起的 `session/request_permission`，当前 Phase 1 按此实现并抑制回应。但 ACP 规范要求取消时对挂起的权限请求回 `{ outcome: { outcome: "cancelled" } }`，未来 `agy` 升级若改为等待该回应可能导致 turn 挂起。Phase 3 接权限桥时重新评估是否需要补充 `cancelled` outcome 并重新采样验证。
 - **空闲回收后的会话续接（已在 Phase 4 实现）**：`AntigravityProcessManager` 在无活跃 turn/RPC 满 5 分钟后会关闭 stdin 回收进程，不因存在空闲的 ACP 会话而常驻进程。Phase 4 已将「进程因空闲被回收」「进程意外退出」与「应用重启」统一为同一条冷续接路径：下次发送时按需拉起新进程并对落库的 `antigravity_session_id` 调 `session/resume`（真实重启 smoke 留待 Phase 6）。
 - **切走再切回 Antigravity 时的上下文边界**：在同一个聊天里把运行时从 Antigravity 切到其他运行时后再切回，CodePilot 保留 `antigravity_session_id`（不清空，且按合规边界不重放数据库历史），因此切回后会 `session/resume` 切走前的 `agy` 会话，中间在其他运行时里的对话不会进入 `agy` 上下文（与 Codex 一致）。
+- **更换工作目录后 `session/resume` 的上下文副作用**：2026-12-02 实测确认（`resume-different-cwd.ndjson`），用不同的现存目录 `session/resume` 会成功且完整保留旧上下文，意味着模型仍记得旧目录里的路径和文件，却会在新目录里执行操作。当前不做静默清空；若产品上希望避免跨目录串上下文，后续可在用户修改工作目录时加提示或由用户确认是否开新会话。
 - **`session/set_model` 回退路径的思考档位**：仅在 `configOptions` 未包含目标模型时回退到 `session/set_model`（返回 `{}`）；回退后会清空本地与按会话缓存的 `configOptions`，因此前端模型目录不再为该会话返回 `supportedEffortLevels`，避免档位选择器显示过期档位；待下次收到 `config_option_update` 或重开/恢复会话后自动恢复。
 - **只在 macOS arm64 测过**：Windows 和 Linux 的二进制发现、stdio 行为、路径形状都没验证。首版可以只对 macOS 开放，其他平台验证后再放开。
 - **CodePilot 能力缺席是产品上的落差**：用户选了 Antigravity 就没有记忆和小组件。这是条款决定的，不是待补的功能；文案要讲清楚，避免被当成 bug 反复报。

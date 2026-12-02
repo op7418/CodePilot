@@ -867,11 +867,20 @@ describe('Phase 4 — Lost-session fail-closed error, user-confirmed reset with 
       }
     }
 
-    // 2. Generic -32603 internal errors, param errors, and auth errors MUST NOT trigger session-not-found.
+    // 2. Generic -32603 internal errors, param errors, unrelated "session ... unknown" errors,
+    //    and auth errors MUST NOT trigger session-not-found (no speculative regexes).
     assert.equal(isAntigravitySessionNotFoundRpcError(-32603, 'Internal server error'), false);
     assert.equal(isAntigravitySessionNotFoundRpcError(-32603, 'Upstream request timed out'), false);
     assert.equal(isAntigravitySessionNotFoundRpcError(-32602, 'Invalid params: invalid cwd'), false);
     assert.equal(isAntigravitySessionNotFoundRpcError(-32602, 'Unknown model ID: gemini-bad'), false);
+    assert.equal(
+      isAntigravitySessionNotFoundRpcError(-32602, 'Failed to set option for session X: unknown option'),
+      false,
+    );
+    assert.equal(
+      isAntigravitySessionNotFoundRpcError(-32603, 'Failed to set option for session X: unknown option'),
+      false,
+    );
     assert.equal(isAntigravitySessionNotFoundRpcError(-32000, 'Authentication required'), false);
 
     // 3. Runtime end-to-end: a transient `-32603 Internal server error` on `session/resume`
