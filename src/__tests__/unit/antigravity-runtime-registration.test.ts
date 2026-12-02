@@ -21,6 +21,7 @@ import {
 } from '@/components/chat/RuntimeSwitchMarker';
 import {
   BUILTIN_RUNTIME_REGISTRATIONS,
+  getPickerVisibleRuntimeIds,
   getRuntimeNoProjectionReason,
   requireRuntimeRegistration,
   runtimeProjectsCodePilotCapabilities,
@@ -37,11 +38,14 @@ import {
   ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
   __setAntigravityModelsFetcherForTest,
   buildAntigravityProviderModelGroup,
+  clearAntigravitySessionConfigOptions,
   extractAntigravityModelsFromConfigOptions,
   extractAntigravityModelsFromSessionOpen,
+  getAntigravitySessionConfigOptions,
   getAntigravityThoughtLevelsForModel,
   invalidateAntigravityModelsCache,
   isAllowedAntigravityModelId,
+  listAntigravityModels,
   parseAntigravityModelsOutput,
   recordAntigravitySessionConfigOptions,
 } from '@/lib/antigravity/models';
@@ -123,10 +127,23 @@ describe('Phase 2 — Antigravity Runtime registration and fail-closed resolutio
     assert.equal(reg.driverId, 'antigravity_runtime');
     assert.equal(reg.exposureKey, 'antigravity_acp');
     assert.equal(reg.icon, 'antigravity');
+    assert.equal(reg.exposedInPicker, false);
     assert.deepEqual(reg.projectionModes, []);
     assert.equal(runtimeProjectsCodePilotCapabilities('antigravity_runtime'), false);
     assert.ok(getRuntimeNoProjectionReason('antigravity_runtime')?.zh);
     assert.ok(getRuntimeNoProjectionReason('antigravity_runtime')?.en);
+
+    // Picker hides Antigravity until Phase 3 wires streaming (unless preview env flag is explicitly set).
+    const prevFlag = process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+    try {
+      delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+      assert.equal(getPickerVisibleRuntimeIds().includes('antigravity_runtime'), false);
+      process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = '1';
+      assert.equal(getPickerVisibleRuntimeIds().includes('antigravity_runtime'), true);
+    } finally {
+      if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED;
+      else process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED = prevFlag;
+    }
 
     assert.ok(BUILTIN_RUNTIME_REGISTRATIONS.some((r) => r.id === 'antigravity_runtime'));
     assert.ok(getRuntime('antigravity_runtime'));
@@ -254,21 +271,98 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     assert.equal(extractAntigravityModelsFromConfigOptions(carbonConfig).some((m) => m.modelId.includes('claude')), false);
   });
 
-  it('rejects manual Claude model IDs and cross-runtime/provider routes in server-side validateRuntimeRoute', async () => {
+  it('isolates session configOptions per sessionId, expires stale snapshots, and does not block agy models', async () => {
+    const open = readHandshakeSessionOpen();
+    const carbonConfig = readCarbonConfigUpdate();
+    const tsv = fs.readFileSync(path.join(FIXTURE_DIR, 'cli-models.tsv'), 'utf8');
+    let cliCalls = 0;
+    __setAntigravityModelsFetcherForTest(async () => {
+      cliCalls += 1;
+      return parseAntigravityModelsOutput(tsv);
+    });
+
+    const t0 = Date.now();
+    recordAntigravitySessionConfigOptions('session-a', open.configOptions, t0);
+    recordAntigravitySessionConfigOptions('session-b', carbonConfig, t0);
+
+    // Session A sees neon's 4 thought levels; Session B sees carbon's 3 thought levels.
+    const modelsA = await listAntigravityModels({ sessionId: 'session-a' });
+    const modelsB = await listAntigravityModels({ sessionId: 'session-b' });
+    assert.deepEqual(
+      modelsA.find((m) => m.modelId === 'gemini-4-neon')?.supportedThoughtLevels,
+      ['low', 'medium', 'high', 'xhigh'],
+    );
+    assert.equal(modelsA.find((m) => m.modelId === 'gemini-4-carbon')?.supportedThoughtLevels, undefined);
+    assert.deepEqual(
+      modelsB.find((m) => m.modelId === 'gemini-4-carbon')?.supportedThoughtLevels,
+      ['low', 'medium', 'high'],
+    );
+    assert.equal(modelsB.find((m) => m.modelId === 'gemini-4-neon')?.supportedThoughtLevels, undefined);
+    assert.equal(cliCalls, 0);
+
+    // Unscoped catalog lookup (no sessionId) is NOT hijacked by session A/B snapshots and calls `agy models`.
+    const catalogModels = await listAntigravityModels();
+    assert.equal(cliCalls, 1);
+    assert.equal(catalogModels.length, 14);
+    assert.ok(catalogModels.every((m) => m.supportedThoughtLevels === undefined));
+
+    // Explicit clear & TTL expiration drop the per-session snapshot.
+    clearAntigravitySessionConfigOptions('session-a');
+    assert.equal(getAntigravitySessionConfigOptions('session-a', t0), null);
+    assert.ok(getAntigravitySessionConfigOptions('session-b', t0));
+    assert.equal(getAntigravitySessionConfigOptions('session-b', t0 + 5 * 60_000 + 1), null);
+  });
+
+  it('rejects manual Claude model IDs, classifies unavailable agy distinctly, and enforces U1 in validateRuntimeRoute', async () => {
     assert.equal(isAllowedAntigravityModelId('gemini-4-neon-high'), true);
     assert.equal(isAllowedAntigravityModelId('claude-opus-5-5'), false);
     assert.equal(isAllowedAntigravityModelId('claude-sonnet-5-5-high'), false);
 
     const open = readHandshakeSessionOpen();
-    recordAntigravitySessionConfigOptions(open.configOptions);
+    recordAntigravitySessionConfigOptions('session-route', open.configOptions);
 
-    // Valid Gemini model from session configOptions passes.
+    // When `agy` is unavailable or `agy models` fails/times out, report ROUTE_CREDENTIALS_UNAVAILABLE (not INVALID_ROUTE_MODEL).
+    const unavailableNull = await validateRuntimeRoute(
+      {
+        runtimeId: 'antigravity_runtime',
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        modelId: 'gemini-4-neon',
+      },
+      undefined,
+      async () => null,
+    );
+    assert.deepEqual(unavailableNull, { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' });
+
+    const unavailableErr = await validateRuntimeRoute(
+      {
+        runtimeId: 'antigravity_runtime',
+        providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+        modelId: 'gemini-4-neon',
+      },
+      undefined,
+      async () => {
+        throw new Error('agy models timed out after 2500ms');
+      },
+    );
+    assert.deepEqual(unavailableErr, { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' });
+
+    // Valid Gemini model from `agy models` passes.
+    const tsv = fs.readFileSync(path.join(FIXTURE_DIR, 'cli-models.tsv'), 'utf8');
+    __setAntigravityModelsFetcherForTest(async () => parseAntigravityModelsOutput(tsv));
     const ok = await validateRuntimeRoute({
       runtimeId: 'antigravity_runtime',
       providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
-      modelId: 'gemini-4-neon',
+      modelId: 'gemini-4-neon-high',
     });
     assert.equal(ok.ok, true);
+
+    // Unknown Gemini model against a real non-empty list fails with INVALID_ROUTE_MODEL.
+    const unknownGemini = await validateRuntimeRoute({
+      runtimeId: 'antigravity_runtime',
+      providerId: ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
+      modelId: 'gemini-99-nonexistent',
+    });
+    assert.deepEqual(unknownGemini, { ok: false, code: 'INVALID_ROUTE_MODEL' });
 
     // Manual Claude model IDs fail closed even when passed directly to route validation.
     for (const claudeId of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5-high']) {
@@ -319,7 +413,7 @@ describe('Phase 2 — U1 provider isolation, U2 Gemini-only filter, and configOp
     });
     assert.deepEqual(thirdPartyIntoAgy, { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' });
 
-    const group = await buildAntigravityProviderModelGroup({ cacheOnly: true });
+    const group = await buildAntigravityProviderModelGroup({ sessionId: 'session-route', cacheOnly: true });
     assert.ok(group);
     assert.equal(group.provider_id, ANTIGRAVITY_ACCOUNT_PROVIDER_ID);
     assert.equal(group.compat, 'antigravity_account');

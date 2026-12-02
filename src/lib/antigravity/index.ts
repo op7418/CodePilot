@@ -60,8 +60,10 @@ export {
 export {
   ANTIGRAVITY_ACCOUNT_PROVIDER_ID,
   buildAntigravityProviderModelGroup,
+  clearAntigravitySessionConfigOptions,
   extractAntigravityModelsFromConfigOptions,
   extractAntigravityModelsFromSessionOpen,
+  getAntigravitySessionConfigOptions,
   getAntigravityThoughtLevelsForModel,
   invalidateAntigravityModelsCache,
   isAllowedAntigravityModelId,

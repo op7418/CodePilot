@@ -212,7 +212,7 @@ export const CODEX_ACCOUNT_HEADER_NOTE: BilingualText = {
 // a real capability in HARNESS_CAPABILITIES").
 // ─────────────────────────────────────────────────────────────────────
 
-export type UserExtensionsStatus = 'executable' | 'partial' | 'perception_only';
+export type UserExtensionsStatus = 'executable' | 'partial' | 'perception_only' | 'unavailable';
 
 export interface UserExtensionsSummary {
   readonly runtimeId: RuntimeId;
@@ -230,6 +230,7 @@ export interface UserExtensionsSummary {
  *   - claude_code → executable (mcp_server + skill + slash_command + workspace_rule all wire)
  *   - codepilot_runtime → partial (mcp_server + workspace_rule wire; skill + slash are CC-only)
  *   - codex_runtime → perception_only (workspace_rule cross-runtime as text; mcp/skill/slash not on this path)
+ *   - antigravity_runtime → unavailable (non-projecting by terms; nothing from CodePilot is injected)
  */
 export const USER_EXTENSIONS_SUMMARY: Record<RuntimeId, UserExtensionsSummary> = {
   claude_code: {
@@ -261,7 +262,7 @@ export const USER_EXTENSIONS_SUMMARY: Record<RuntimeId, UserExtensionsSummary> =
   },
   antigravity_runtime: {
     runtimeId: 'antigravity_runtime',
-    status: 'perception_only',
+    status: 'unavailable',
     label: { zh: '用户自定义 MCP / Skills', en: 'User MCP / Skills' },
     description: {
       zh: 'Antigravity 运行时不注入 CodePilot 中配置的 MCP、Skills 或项目规则；你在 agy 中配置的扩展仍由 agy 自行加载。如需使用 CodePilot 扩展，请切到 Claude Code 或 CodePilot。',

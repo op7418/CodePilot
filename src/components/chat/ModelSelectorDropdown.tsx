@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import type { ProviderModelGroup } from '@/types';
 import { findModelOption } from '@/lib/model-option-match';
 import { RUNTIME_IDS, type RuntimeId } from '@/lib/runtime/runtime-id';
+import { getPickerVisibleRuntimeIds } from '@/lib/runtime/runtime-catalog';
 import { ProviderBrandIcon } from '@/components/ui/provider-brand-icon';
 import { RuntimeIcon, runtimeTranslationKeys } from './RuntimeSelector';
 import {
@@ -148,15 +149,19 @@ export function ModelSelectorDropdown({
   runtimeChangeDisabled,
   isLoading,
 }: ModelSelectorDropdownProps) {
-  const visibleRuntimeIds = useMemo(
-    () => (allowedRuntimes && allowedRuntimes.length > 0
-      ? RUNTIME_IDS.filter((id) => allowedRuntimes.includes(id))
-      : RUNTIME_IDS),
-    [allowedRuntimes],
-  );
+  const visibleRuntimeIds = useMemo(() => {
+    const pickerRuntimeIds = getPickerVisibleRuntimeIds();
+    return allowedRuntimes && allowedRuntimes.length > 0
+      ? pickerRuntimeIds.filter((id) => allowedRuntimes.includes(id))
+      : pickerRuntimeIds;
+  }, [allowedRuntimes]);
   const effectiveProviderGroups = useMemo(
     () => (excludeHarnessProviders
-      ? providerGroups.filter((g) => g.provider_id !== 'env' && g.provider_id !== 'codex_account')
+      ? providerGroups.filter(
+          (g) => g.provider_id !== 'env'
+            && g.provider_id !== 'codex_account'
+            && g.provider_id !== 'antigravity_account',
+        )
       : providerGroups),
     [excludeHarnessProviders, providerGroups],
   );
@@ -188,7 +193,14 @@ export function ModelSelectorDropdown({
       : localStorage.getItem(MODEL_ROUTE_FAVORITES_KEY);
     const storedFavorites = parseModelRouteFavorites(currentRaw).filter((fav) =>
       visibleRuntimeIds.includes(fav.runtimeId)
-      && (!excludeHarnessProviders || (fav.providerInstanceId !== 'env' && fav.providerInstanceId !== 'codex_account')),
+      && (
+        !excludeHarnessProviders
+        || (
+          fav.providerInstanceId !== 'env'
+          && fav.providerInstanceId !== 'codex_account'
+          && fav.providerInstanceId !== 'antigravity_account'
+        )
+      ),
     );
     setFavorites(storedFavorites);
     setRecent(readRecentModels());

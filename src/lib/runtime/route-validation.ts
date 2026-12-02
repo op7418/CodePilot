@@ -48,10 +48,20 @@ export async function validateRuntimeRoute(
     if (!isAllowedAntigravityModelId(route.modelId)) {
       return { ok: false, code: 'INVALID_ROUTE_MODEL' };
     }
-    const group = await fetchAntigravityModels(
-      isServerRecoverySafeMode() ? { cacheOnly: true } : { timeoutMs: 2500 },
-    );
-    return group?.models.some(model => model.value === route.modelId)
+    let group: Awaited<ReturnType<typeof fetchAntigravityModels>>;
+    try {
+      group = await fetchAntigravityModels(
+        isServerRecoverySafeMode() ? { cacheOnly: true } : { timeoutMs: 2500 },
+      );
+    } catch {
+      // `agy models` timed out, exited non-zero, or auth failed — report
+      // runtime/credentials unavailability instead of blaming the model ID.
+      return { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' };
+    }
+    if (!group || group.models.length === 0) {
+      return { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' };
+    }
+    return group.models.some(model => model.value === route.modelId)
       ? { ok: true, route }
       : { ok: false, code: 'INVALID_ROUTE_MODEL' };
   }

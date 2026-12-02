@@ -87,7 +87,7 @@
 |---|---|---|---|
 | 0 | 条款核对、协议实测、帧样本 | ✅ 完成（2026-12-02） | 无；产出见 research 目录 |
 | 1 | ACP 客户端、进程管理、contract tests | ✅ 完成（2026-12-02） | 无；35 项 Phase 1 离线 contract/unit 测试全绿（不拉起真实 `agy`） |
-| 2 | 运行时注册、虚拟服务商、模型发现 | ✅ 完成（2026-12-02） | 运行时选择里出现 Antigravity，模型列表来自 `agy models` / `configOptions` 且仅放行 `gemini-*`（离线单测全绿；真实 UI/smoke 留待 Phase 5/6） |
+| 2 | 运行时注册、虚拟服务商、模型发现 | ✅ 完成（2026-12-02） | 目录注册、双向隔离与 Gemini-only 模型发现已就绪；对话未接通前 `exposedInPicker: false` 在选择器隐藏，避免暴露半成品（离线单测全绿；真实 UI/smoke 留待 Phase 5/6） |
 | 3 | 事件映射与权限确认 | 📋 待开始 | 能对话；工具调用和 diff 可见；允许 / 拒绝 / 取消都生效 |
 | 4 | 会话续接 | 📋 待开始 | 重启 CodePilot 后接着聊，`agy` 记得之前的内容 |
 | 5 | 设置页、能力说明、文案、额度 | 📋 待开始 | Harness 账号区块；不支持的能力有说明 |
@@ -165,7 +165,7 @@
 
 动手前读 `docs/design.md` 和 `docs/guardrails/i18n.md`。
 
-- [ ] 设置页「Harness 账号」增加 Antigravity 区块：找到的路径和版本、登录状态、套餐名（来自 `session/new` 的 `_meta.antigravity.tier`，没有会话时不显示）。
+- [ ] 设置页「Harness 账号」增加 Antigravity 区块：找到的路径和版本、登录状态、套餐名（来自 `session/new` 的 `_meta.antigravity.tier`，没有会话时不显示）。在开放设置页把 Antigravity 设为全局默认运行时之前，先明确两项策略：（a）全局默认设为 Antigravity 但 `agy` 不可用时是回退还是 fail closed；（b）全局默认设为 Antigravity 时 IM 桥接与定时任务（Phase 7 前）是回退到其他可用运行时还是显式报错。
 - [ ] 没装：给官方安装说明的链接。没登录：提示在终端运行 `agy`。CodePilot 里不放登录按钮。
 - [ ] 首次选择 Antigravity 时一次性说明：对话数据按 Antigravity 的条款处理，训练用途的开关在 Antigravity 自己的设置里。
 - [ ] 扩展页、Composer 里的记忆 / 小组件 / MCP / Skill 入口在这个运行时下显示不支持及原因，数据来自 Phase 2 定下的契约表达，不是组件里写死的判断。
@@ -213,7 +213,8 @@
 - **协议漂移**：样本只代表 `agy` 1.5.21。`agy` 自己会升级，CodePilot 管不了版本。对策是握手时校验版本、未识别事件不丢、每次适配新版本先重新采样再改代码。
 - **条款解释**：`systemPrompt.append` 是否算受支持的扩展方式没有核实，计划不用。无人值守使用在条款原文里是允许的（headless），但 Google 员工的论坛说法偏向交互式场景，所以定时任务放在最后一个阶段，并且每次只发一个 turn、不代答允许。
 - **「完全访问」只验证了一半**：带参数的进程不再请求权限、会话能从带参数的进程恢复到普通进程，这两点已实测。反方向恢复、恢复后上下文是否完整还没测。切档位要换进程，如果反方向不通，「完全访问」就只能在新建聊天时选，不能中途切入。
-- **未登录路径没测过**：错误形状是文档和论坛里的说法（`-32000 Authentication required` 已在客户端与单测中按该形状分类），真实未登录帧采样仍需在独立未登录环境完成（当前开发机已登录个人账号，按合规边界不修改其登录态）。
+- **未登录路径没测过**：错误形状是文档和论坛里的说法（`-32000 Authentication required` 已在客户端与单测中按该形状分类），真实未登录帧采样及未登录时 `agy models` 的 stdout/stderr/退出码形状仍需在独立未登录环境完成（当前开发机已登录个人账号，按合规边界不修改其登录态）。
+- **全局默认设为 Antigravity 时的退化与自动任务路由**：当前设置页尚未开放把 Antigravity 设为全局默认运行时；如果通过底层配置设为全局默认，当前 `resolveRuntime` 在 `agy` 不可用时会与 Codex 一致继续回退，而 IM 桥接与定时任务在 `automatic-session-route.ts` 中会直接报错拒绝。Phase 5 开放设置页全局默认选项前需拍板这两处行为。
 - **取消时对挂起权限请求的回应语义**：`agy` 1.5.21 实测（`cancel-during-permission.ndjson`）收到 `session/cancel` 后直接结束 turn 并返回 `stopReason: "cancelled"`，不要求客户端再回应挂起的 `session/request_permission`，当前 Phase 1 按此实现并抑制回应。但 ACP 规范要求取消时对挂起的权限请求回 `{ outcome: { outcome: "cancelled" } }`，未来 `agy` 升级若改为等待该回应可能导致 turn 挂起。Phase 3 接权限桥时重新评估是否需要补充 `cancelled` outcome 并重新采样验证。
 - **空闲回收后的会话续接**：`AntigravityProcessManager` 在无活跃 turn/RPC 满 5 分钟后会关闭 stdin 回收进程，不因存在空闲的 ACP 会话而常驻进程。Phase 4 实现会话续接时，需将「进程因空闲被回收」与「进程意外退出」统一处理：下次发送时按需拉起新进程并对落库的 `sessionId` 调 `session/resume`。
 - **只在 macOS arm64 测过**：Windows 和 Linux 的二进制发现、stdio 行为、路径形状都没验证。首版可以只对 macOS 开放，其他平台验证后再放开。

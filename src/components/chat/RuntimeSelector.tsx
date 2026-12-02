@@ -18,6 +18,7 @@ import { MonolithIcon } from '@/components/brand/MonolithIcon';
 import type { ChatRuntime } from '@/lib/chat-runtime-shared';
 import { RUNTIME_IDS, type RuntimeId } from '@/lib/runtime/runtime-id';
 import {
+  getPickerVisibleRuntimeIds,
   requireRuntimeRegistration,
   type RuntimeBrandIcon,
 } from '@/lib/runtime/runtime-catalog';
@@ -129,7 +130,7 @@ export function RuntimeSelector({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-[260px]">
-        {RUNTIME_IDS.map((id) => (
+        {getPickerVisibleRuntimeIds().map((id) => (
           <DropdownMenuItem
             key={id}
             onClick={() => onRuntimePinChange(id)}

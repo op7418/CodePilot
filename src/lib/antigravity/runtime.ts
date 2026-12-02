@@ -22,7 +22,7 @@ class AntigravityAgentRuntime implements AgentRuntime {
         controller.enqueue(
           `data: ${JSON.stringify({
             type: 'error',
-            data: 'Antigravity Runtime turn execution is not wired yet (Phase 3).',
+            data: 'Antigravity 运行时对话执行尚未启用，请切换至其他运行时。',
           })}\n\n`,
         );
         controller.close();

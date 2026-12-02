@@ -30,7 +30,9 @@ import type { AcpConfigOption, AcpModelOption, AcpSessionOpenResult } from './ty
 export const ANTIGRAVITY_ACCOUNT_PROVIDER_ID = 'antigravity_account' as const;
 const ANTIGRAVITY_MODEL_PREFIX = 'gemini-';
 
-const CACHE_TTL_MS = 30_000;
+const CACHE_TTL_MS = 5 * 60_000;
+const SESSION_CONFIG_TTL_MS = 5 * 60_000;
+const MAX_SESSION_CONFIG_ENTRIES = 64;
 const DEFAULT_FETCH_TIMEOUT_MS = 2_500;
 const FAILURE_COOLDOWN_MS = 5_000;
 
@@ -43,6 +45,8 @@ export interface AntigravityDiscoveredModel {
 }
 
 export interface AntigravityModelFetchOptions {
+  /** Scope model/thought_level lookup to a specific ACP/chat session. */
+  readonly sessionId?: string;
   readonly force?: boolean;
   readonly cacheOnly?: boolean;
   readonly timeoutMs?: number;
@@ -178,10 +182,15 @@ interface CacheEntry {
   models: readonly AntigravityDiscoveredModel[];
 }
 
+interface SessionConfigCacheEntry {
+  recordedAt: number;
+  configOptions: readonly AcpConfigOption[];
+}
+
 type FetchModelsCliFn = (timeoutMs: number) => Promise<readonly AntigravityDiscoveredModel[]>;
 
 let cliCache: CacheEntry | null = null;
-let sessionConfigOptionsSnapshot: readonly AcpConfigOption[] | null = null;
+const sessionConfigBySessionId = new Map<string, SessionConfigCacheEntry>();
 let cacheGeneration = 0;
 let activeFetch: { generation: number; promise: Promise<readonly AntigravityDiscoveredModel[]> } | null = null;
 let failureCooldownUntil = 0;
@@ -244,24 +253,61 @@ function runAgyModelsCli(timeoutMs: number): Promise<readonly AntigravityDiscove
 }
 
 /**
- * Record `configOptions` observed from a live ACP session (`session/new`,
- * `session/resume`, `config_option_update`) so the picker reflects the active
- * model's `thought_level` options without creating any extra session.
+ * Record `configOptions` observed from a specific live ACP session
+ * (`session/new`, `session/resume`, `config_option_update`). Scoped per
+ * session with a bounded TTL so one chat's active model / `thought_level`
+ * never leaks into another chat and never blocks `agy models` refreshes.
  */
 export function recordAntigravitySessionConfigOptions(
+  sessionId: string,
   configOptions: readonly AcpConfigOption[] | undefined,
+  now = Date.now(),
 ): void {
-  if (!Array.isArray(configOptions) || configOptions.length === 0) return;
-  sessionConfigOptionsSnapshot = configOptions.map((opt) => ({
-    ...opt,
-    options: [...opt.options],
-  }));
+  const key = sessionId.trim();
+  if (!key || !Array.isArray(configOptions) || configOptions.length === 0) return;
+
+  // Refresh insertion order for FIFO/LRU eviction.
+  sessionConfigBySessionId.delete(key);
+  sessionConfigBySessionId.set(key, {
+    recordedAt: now,
+    configOptions: configOptions.map((opt) => ({
+      ...opt,
+      options: [...opt.options],
+    })),
+  });
+
+  while (sessionConfigBySessionId.size > MAX_SESSION_CONFIG_ENTRIES) {
+    const oldestKey = sessionConfigBySessionId.keys().next().value;
+    if (oldestKey === undefined) break;
+    sessionConfigBySessionId.delete(oldestKey);
+  }
+}
+
+export function getAntigravitySessionConfigOptions(
+  sessionId: string,
+  now = Date.now(),
+): readonly AcpConfigOption[] | null {
+  const key = sessionId.trim();
+  if (!key) return null;
+  const entry = sessionConfigBySessionId.get(key);
+  if (!entry) return null;
+  if (now - entry.recordedAt >= SESSION_CONFIG_TTL_MS) {
+    sessionConfigBySessionId.delete(key);
+    return null;
+  }
+  return entry.configOptions;
+}
+
+export function clearAntigravitySessionConfigOptions(sessionId: string): void {
+  const key = sessionId.trim();
+  if (!key) return;
+  sessionConfigBySessionId.delete(key);
 }
 
 export function invalidateAntigravityModelsCache(): void {
   cacheGeneration += 1;
   cliCache = null;
-  sessionConfigOptionsSnapshot = null;
+  sessionConfigBySessionId.clear();
   activeFetch = null;
   failureCooldownUntil = 0;
 }
@@ -273,19 +319,24 @@ export function __setAntigravityModelsFetcherForTest(fn: FetchModelsCliFn | null
 /**
  * Return Antigravity's discovered Gemini models.
  *
- * - Prefers observed session `configOptions` when available (unless `force`).
- * - Otherwise serves the short-TTL `agy models` cache, or runs `agy models`
+ * - When `options.sessionId` is provided and has a non-expired per-session
+ *   `configOptions` snapshot (and `!options.force`), returns that session's
+ *   models with exact `thought_level` options for its active model.
+ * - Otherwise serves the TTL-bounded `agy models` cache, or runs `agy models`
  *   when not `cacheOnly` and not in recovery safe mode.
  */
 export async function listAntigravityModels(
   options: AntigravityModelFetchOptions = {},
 ): Promise<readonly AntigravityDiscoveredModel[]> {
-  if (!options.force && sessionConfigOptionsSnapshot) {
-    const fromSession = extractAntigravityModelsFromConfigOptions(sessionConfigOptionsSnapshot);
-    if (fromSession.length > 0) return fromSession;
+  const now = Date.now();
+  if (!options.force && options.sessionId) {
+    const sessionConfig = getAntigravitySessionConfigOptions(options.sessionId, now);
+    if (sessionConfig) {
+      const fromSession = extractAntigravityModelsFromConfigOptions(sessionConfig);
+      if (fromSession.length > 0) return fromSession;
+    }
   }
 
-  const now = Date.now();
   if (options.cacheOnly) {
     return cliCache?.models ?? [];
   }

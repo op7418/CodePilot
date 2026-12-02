@@ -111,6 +111,20 @@ function runtimeDisplayName(runtimeId: RuntimeId): string {
   return getRuntimeDisplayName(runtimeId, 'en');
 }
 
+/**
+ * Find ALL Runtimes where a given capability has an executable
+ * exposure. Pre-fix (round 7 user feedback) this scoped to
+ * `cap.status === 'live'`, which incorrectly hid the fact that
+ * `dashboard` / `cli_tools` (both `status: 'deferred'`) still have
+ * working `ai_sdk_tool` / `mcp_server` exposures on ClaudeCode +
+ * Native — only the Codex bridge is missing. Top-level `status` is
+ * the **product** decision about whether to formally promise the
+ * capability; per-runtime executability is what the user actually
+ * cares about in the Settings clipboard.
+ *
+ * Returns the list in ALL_RUNTIMES order so the first entry is the
+ * default "suggested switch-to" Runtime.
+ */
 function executableRuntimes(cap: CapabilityContract): readonly RuntimeId[] {
   const out: RuntimeId[] = [];
   for (const r of ALL_RUNTIMES) {

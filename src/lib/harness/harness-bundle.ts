@@ -229,13 +229,32 @@ export interface BuildHarnessBundleInput {
 function deriveTrustBoundary(
   capability: CapabilityContract,
 ): 'auto_safe' | 'requires_approval' | 'bypass_in_full_access' {
+  // Read-only capabilities — all tools are listed in PERMISSION_SAFE_TOOLS
+  // in agent-tools.ts. Mirror the classification here so the bundle's
+  // trustBoundary matches the wrapper's actual behaviour.
   const READ_ONLY_CAPS = new Set(['memory', 'widget']);
   if (READ_ONLY_CAPS.has(capability.id)) {
+    // Widget = load_widget_guidelines (read static spec) → safe.
+    // Memory = read-only search/get/recent.
     return 'auto_safe';
   }
+  // Capabilities that write filesystem / DB / shell-exec → must
+  // require approval. Phase 5 mutationLevel makes this per-tool;
+  // Phase 1 builds it at capability granularity.
   return 'requires_approval';
 }
 
+/**
+ * Build the HarnessBundle for a turn. The compile step (system prompt
+ * assembly, tool descriptors) still goes through `context-compiler.ts`
+ * + `runtime-adapter.ts` for now; this bundle is the data envelope
+ * those adapters consume.
+ *
+ * Throws on contract violations (executable=false without
+ * perceptionHint, dangling relatedCapabilityId, etc.). Throwing is
+ * deliberate — silently producing a bundle with missing perception
+ * data is exactly the regression the Phase 5e plan is built against.
+ */
 export function buildHarnessBundle(
   input: BuildHarnessBundleInput,
 ): HarnessBundle {

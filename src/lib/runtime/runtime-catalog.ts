@@ -45,6 +45,12 @@ export interface RuntimeRegistration {
     readonly description: string;
   };
   readonly icon: RuntimeBrandIcon;
+  /**
+   * Whether the runtime is ready to appear in user-facing chat/model pickers.
+   * Runtimes whose turn execution is still under phased rollout set this to
+   * `false` so users cannot pick a half-wired option in production builds.
+   */
+  readonly exposedInPicker: boolean;
   readonly packagedRegistration: 'explicit';
 }
 
@@ -61,6 +67,7 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
       description: 'runtimeSelector.claudeCodeDesc',
     },
     icon: 'anthropic',
+    exposedInPicker: true,
     packagedRegistration: 'explicit',
   },
   {
@@ -75,6 +82,7 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
       description: 'runtimeSelector.codepilotRuntimeDesc',
     },
     icon: 'codepilot',
+    exposedInPicker: true,
     packagedRegistration: 'explicit',
   },
   {
@@ -89,6 +97,7 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
       description: 'runtimeSelector.codexRuntimeDesc',
     },
     icon: 'openai',
+    exposedInPicker: true,
     packagedRegistration: 'explicit',
   },
   {
@@ -107,6 +116,8 @@ export const BUILTIN_RUNTIME_REGISTRATIONS = [
       description: 'runtimeSelector.antigravityRuntimeDesc',
     },
     icon: 'antigravity',
+    // Hidden in user-facing pickers until Phase 3 wires ACP streaming + permissions.
+    exposedInPicker: false,
     packagedRegistration: 'explicit',
   },
 ] as const satisfies readonly RuntimeRegistration[];
@@ -162,6 +173,24 @@ export function getRuntimeNoProjectionReason(
 ): { readonly zh: string; readonly en: string } | undefined {
   const reg: RuntimeRegistration = requireRuntimeRegistration(id);
   return reg.noProjectionReason;
+}
+
+/**
+ * Runtime IDs shown in user-facing pickers (RuntimeSelector & composer model
+ * picker). Runtimes with `exposedInPicker: false` stay hidden until their turn
+ * execution is wired; developers can opt in locally via
+ * `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1`.
+ */
+export function getPickerVisibleRuntimeIds(): readonly RegisteredRuntimeId[] {
+  const antigravityPreviewEnabled =
+    process.env.NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED === '1';
+  return BUILTIN_RUNTIME_REGISTRATIONS
+    .filter(
+      (entry) =>
+        entry.exposedInPicker
+        || (entry.id === 'antigravity_runtime' && antigravityPreviewEnabled),
+    )
+    .map((entry) => entry.id);
 }
 
 /**

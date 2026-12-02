@@ -108,6 +108,8 @@ function userExtensionsStatusIcon(status: UserExtensionsStatus) {
       return <Circle size={14} className="text-status-warning-foreground" />;
     case 'perception_only':
       return <Circle size={14} className="text-status-warning-foreground" />;
+    case 'unavailable':
+      return <XCircle size={14} weight="fill" className="text-muted-foreground" />;
   }
 }
 
@@ -121,6 +123,8 @@ function userExtensionsBadge(status: UserExtensionsStatus, t: TranslateFn): { la
       return { label: t('runtime.capabilities.extPartial'), cls: 'bg-status-warning-muted text-status-warning-foreground' };
     case 'perception_only':
       return { label: t('runtime.capabilities.extPerceptionOnly'), cls: 'bg-status-warning-muted text-status-warning-foreground' };
+    case 'unavailable':
+      return { label: t('runtime.capabilities.statusUnavailable'), cls: 'bg-muted text-muted-foreground' };
   }
 }
 

@@ -64,7 +64,7 @@ CodePilot 有三条 chat 运行路径：**Claude Code Runtime**（SDK 子进程�
 | `media_only` | ❌ 整组 drop | ❌ 整组 drop | ❌ 整组 drop | ❌ 整组 drop |
 | `unknown` (custom URL 没匹配预设) | ✅ 必须（UI 标"需验证"） | ✅ 必须 | ❌ 整组 drop | ❌ 整组 drop |
 
-**不变量**：`getProviderCompat()` 对 `protocol='anthropic'` 的 preset 必须按 `meta.claudeCodeVerified` 拆成 verified / experimental；`getModelCompat()` 的模型级标记必须与上表一致：`claude_code_ready` 同时标 `claude_code_compatible` 与 `codepilot_runtime_compatible`，`verified` / `experimental` 只标 `claude_code_compatible`，`codepilot_only` 只标 `codepilot_runtime_compatible`。
+**不变量**：`getProviderCompat()` 对 `protocol='anthropic'` 的 preset 必须按 `meta.claudeCodeVerified` 拆成 verified / experimental；`getModelCompat()` 的模型级 `supportedRuntimes` / 兼容标记必须与上表逐列一致：`claude_code_ready` / `claude_code_verified` / `claude_code_experimental` 允许 Claude Code、CodePilot（ready 直调，verified/experimental 经 compat adapter）与 Codex（经 proxy）并排除 Antigravity；`openrouter_anthropic_skin` 排除 CodePilot（需 `/v1`）与 Antigravity；`codepilot_only` 排除 Claude Code 与 Antigravity；`codex_account` 仅允许 Codex；`antigravity_account` 仅允许 Antigravity（U1 双向隔离）。
 
 **已知陷阱（已修，别走回头路）**：
 - 之前 `getModelCompat` 的 `codepilot_only` 分支有 alias lift 让 `anthropic/claude-*` 标 `claude_code_compatible`，导致 OpenRouter 的 claude 模型在 `claude_code` runtime 下能被选中——但 OpenRouter 整组在 group-layer 已被 drop，user 选了又跑不通。Codex 2026-04-26 review 指出后已删（`runtime-compat.ts:128` 注释）。**不要再加回去**。要让 OpenRouter 的 claude 走 Claude Code，方案是单独配 `anthropic-thirdparty` preset 指向 OpenRouter 的 anthropic-compat endpoint。

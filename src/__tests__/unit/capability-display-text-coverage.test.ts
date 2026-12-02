@@ -175,6 +175,7 @@ describe('User-extensions summary — coverage', () => {
     'claude_code',
     'codepilot_runtime',
     'codex_runtime',
+    'antigravity_runtime',
   ] as const;
 
   it('every Runtime has a summary entry', () => {
@@ -223,6 +224,8 @@ describe('User-extensions summary — coverage', () => {
       'codepilot_runtime mounts mcp + workspace_rule; skill + slash are CC-only');
     assert.equal(USER_EXTENSIONS_SUMMARY.codex_runtime.status, 'perception_only',
       'codex_runtime: only workspace_rule cross-runtime; mcp / skill / slash not on this path');
+    assert.equal(USER_EXTENSIONS_SUMMARY.antigravity_runtime.status, 'unavailable',
+      'antigravity_runtime: non-projecting by terms; nothing from CodePilot is injected');
   });
 
   it('codex_runtime summary explicitly points users to Claude Code / CodePilot as alternatives', () => {
