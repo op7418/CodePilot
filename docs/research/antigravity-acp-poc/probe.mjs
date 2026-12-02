@@ -13,7 +13,82 @@ const extraArgs = (process.env.PROBE_AGY_ARGS || '').split(' ').filter(Boolean);
 const permissionPolicy = process.env.PROBE_PERMISSION || 'allow'; // allow | reject | hold
 const out = fs.createWriteStream(outFile);
 const t0 = Date.now();
-const record = (dir, frame) => out.write(JSON.stringify({ t: Date.now() - t0, dir, frame }) + '\n');
+const BUILTIN_COMMANDS = new Set([
+  'goal',
+  'compact',
+  'schedule',
+  'browser',
+  'plan',
+  'grill-me',
+  'teamwork',
+  'learn',
+  'boost',
+]);
+const HOME_DIR = os.homedir();
+const TMP_DIR = os.tmpdir().replace(/\/+$/, '');
+const REAL_TMP_DIR = (() => {
+  try { return fs.realpathSync(TMP_DIR).replace(/\/+$/, ''); } catch { return TMP_DIR; }
+})();
+const probeSessionIds = new Set();
+
+function redactString(value) {
+  let outStr = value;
+  for (const tmpRoot of new Set([REAL_TMP_DIR, TMP_DIR])) {
+    if (tmpRoot && tmpRoot !== '/tmp') {
+      outStr = outStr.split(tmpRoot + '/').join('/tmp/');
+      outStr = outStr.split(tmpRoot).join('/tmp');
+    }
+  }
+  outStr = outStr.replace(/\/private\/var\/folders\/[^/\s"'`]+\/[^/\s"'`]+\/T\//g, '/tmp/');
+  outStr = outStr.replace(/\/var\/folders\/[^/\s"'`]+\/[^/\s"'`]+\/T\//g, '/tmp/');
+  if (HOME_DIR && HOME_DIR !== '/Users/USER') {
+    outStr = outStr.split(HOME_DIR).join('/Users/USER');
+  }
+  return outStr;
+}
+
+function redactStringsDeep(node) {
+  if (typeof node === 'string') return redactString(node);
+  if (Array.isArray(node)) return node.map(redactStringsDeep);
+  if (node && typeof node === 'object') {
+    const copy = {};
+    for (const [k, v] of Object.entries(node)) copy[k] = redactStringsDeep(v);
+    return copy;
+  }
+  return node;
+}
+
+function redactFrame(frame) {
+  if (!frame || typeof frame !== 'object') return redactStringsDeep(frame);
+  const copy = redactStringsDeep(frame);
+  const tier = copy?.result?._meta?.antigravity?.tier;
+  if (tier && typeof tier === 'object') {
+    tier.name = 'REDACTED_TIER_NAME';
+    tier.id = 'redacted-tier-id';
+  }
+  const update = copy?.params?.update;
+  if (update?.sessionUpdate === 'available_commands_update' && Array.isArray(update.availableCommands)) {
+    update.availableCommands = update.availableCommands.filter((c) => BUILTIN_COMMANDS.has(c?.name));
+  }
+  if (Array.isArray(copy?.result?.sessions)) {
+    copy.result.sessions = copy.result.sessions.map((entry, idx) => {
+      if (entry && probeSessionIds.has(entry.sessionId)) return entry;
+      return {
+        sessionId: `redacted-session-${idx + 1}`,
+        cwd: '/Users/USER/REDACTED',
+        title: 'REDACTED',
+        updatedAt: '1970-01-01T00:00:00Z',
+      };
+    });
+  }
+  return copy;
+}
+
+const record = (dir, frame) => {
+  const sid = frame?.result?.sessionId;
+  if (typeof sid === 'string' && sid) probeSessionIds.add(sid);
+  out.write(JSON.stringify({ t: Date.now() - t0, dir, frame: redactFrame(frame) }) + '\n');
+};
 
 const child = spawn('agy', ['acp', ...extraArgs], { cwd: workspace, stdio: ['pipe', 'pipe', 'pipe'] });
 let stderr = '';

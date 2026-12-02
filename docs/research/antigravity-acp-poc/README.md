@@ -183,4 +183,4 @@ node docs/research/antigravity-acp-poc/probe.mjs <scenario> <out.ndjson>
 
 通用变量：`PROBE_CWD`（工作目录，默认新建临时目录）、`PROBE_AGY_ARGS`（追加到 `agy acp` 后的参数）、`PROBE_CLIENT_VERSION`（`clientInfo.version`）。
 
-输出是未脱敏的，提交前要按上面的规则处理。每次采样会在用户的 Antigravity 会话历史里留下记录，用完用 `agy conversations clean` 按 id 清掉。
+`probe.mjs` 落盘时会自动按上述规则脱敏（替换 home/tmp 路径、套餐名/id、过滤 `available_commands_update` 到 9 条内置命令、脱敏 `session/list` 中非探针会话），`antigravity-fixture-hygiene.test.ts` 会在 pre-commit 校验两份 fixture 目录。每次采样会在用户的 Antigravity 会话历史里留下记录，用完用 `agy conversations clean` 按 id 清掉。
