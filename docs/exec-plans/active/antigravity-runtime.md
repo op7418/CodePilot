@@ -2,7 +2,7 @@
 
 > 创建时间：2026-12-02
 > 最后更新：2026-12-02
-> 状态：🔄 Phase 6b 前置代码项（Windows `%LOCALAPPDATA%\agy\bin\agy.exe` 查找与单测、服务端 `platform` 与 Windows / Linux 测试版标注）完成（2026-12-02）；`exposedInPicker` 保持 `false`，待用户在 macOS 走完界面与复审后再放开
+> 状态：🔄 Phase 6b 前置代码项（Windows `%LOCALAPPDATA%\agy\bin\agy.exe` 查找与单测、服务端 `platform` 与 Windows / Linux 测试版标注）完成（2026-12-02）；用户 macOS 界面实测通过；剩 `exposedInPicker` 放开
 > 协议事实与帧样本：[docs/research/antigravity-acp-poc/](../../research/antigravity-acp-poc/README.md)
 > 条款依据：[external-facts.md](../../external-facts.md)「Google Antigravity 条款」与「Antigravity CLI `agy` 1.5.21」
 
@@ -95,7 +95,7 @@
 | 4 | 会话续接 | ✅ 完成（2026-12-02） | `chat_sessions.antigravity_session_id` 增量迁移与 `session-store.ts` 接入完成；`session/new` 后立即落库，崩溃/空闲回收/重启后只调 `session/resume` 续接；丢失会话明示「无法读取 Antigravity 里的这段会话」、先引导重试，再由用户确认开启带分界标记的新会话；删除聊天不动 `agy` 记录（离线 contract tests 全绿；重启后真实对话 smoke 留待 Phase 6） |
 | 5 | 设置页、能力说明、文案、额度 | ✅ 完成（2026-12-02） | 入口策略 U6/U7/D6 落地（`allowedCallScenes`、IM 无状态绑定与 `/bind` 拦截、定时任务暂拒、全局默认 fail-closed）；设置页「Harness 账号」Antigravity 区块与按需 Gemini `/usage` 额度（D5）、首次条款提示、扩展页与 Composer 契约驱动「不支持」提示、双语文案与 4 张页面截图留证（[`screenshots/`](./screenshots/)）完成；选择器保持 `exposedInPicker: false` + `NEXT_PUBLIC_ANTIGRAVITY_RUNTIME_ENABLED=1` 门控，待 Phase 6 真实 smoke 通过后放开 |
 | 6 | 边界测试、guardrail、真实 smoke | ✅ 完成（2026-12-02） | `antigravity-boundary.test.ts`（静态 + 行为反例）与 `docs/guardrails/Runtime.md` §2.9 落盘；浏览器实测 Rollout 关/开与 D5；真实 `agy` 1.5.21 跑通 #1–#8、#9a（缺 `agy`）、四档权限与 45/384 帧零违规审计（#9b 未登录因不改本机登录态留待独立环境；结果见下方 Smoke Ledger） |
-| 6b | 全平台开放选择器 | 🔄 进行中（代码项完成，待 macOS 界面实测） | Windows `%LOCALAPPDATA%\agy\bin\agy.exe` 查找与单测、服务端 `platform` 与 Windows / Linux「测试版 · 该平台尚未完整实测」标注已落地（macOS 不显示）；`exposedInPicker` 暂保持 `false` 待用户 macOS 走完界面后放开 |
+| 6b | 全平台开放选择器 | 🔄 进行中（代码项与 macOS 界面实测完成，待放开选择器） | Windows `%LOCALAPPDATA%\agy\bin\agy.exe` 查找与单测、服务端 `platform` 与 Windows / Linux「测试版 · 该平台尚未完整实测」标注已落地（macOS 不显示）；`exposedInPicker` 暂保持 `false` 待用户 macOS 走完界面后放开 |
 | 7 | 定时任务 | 📋 待开始 | 到点自动在 Antigravity 会话里跑一轮 |
 | 8 | 定时任务会话模式、统一路由切换决策 | 📋 待开始 | 任务可选新会话 / 续接 / 每次新上下文；换运行时、模型、档位的结果在所有入口一致 |
 
@@ -217,7 +217,7 @@
 - [x] Windows 默认安装目录：官方 `install.ps1` 把 `agy.exe` 装到 `%LOCALAPPDATA%\agy\bin`，但 `getExtraPathDirs()` 和 `electron/main.ts` 的 `getExpandedShellPath()` 都没有这个目录。用户在 CodePilot 打开期间装 `agy`、或 `agy install` 没改好 PATH 时，会被误判成「未安装」。只在 Antigravity 的查找（`binary-discovery.ts`）里追加这个目录，不动 Claude 的查找。macOS / Linux 的默认位置 `~/.local/bin` 已经覆盖，不用改。
 - [x] 单测：用注入的 `platform: 'win32'` 和 `exists` 覆盖三种情况——只在 `%LOCALAPPDATA%\agy\bin\agy.exe`（能找到）、PATH 里也有（PATH 优先）、`ANTIGRAVITY_BIN` 覆盖（仍然最优先）。`.exe` 直接启动，不走 `cmd.exe`。
 - [x] 平台标注：Windows / Linux 上，设置页运行时卡片和选择器里的 Antigravity 条目显示「测试版 · 该平台尚未完整实测」。平台由服务端给（`/api/antigravity/status` 返回 `platform` 且 `settings/runtime/page.tsx` 传入 `process.platform`），不在前端猜。`en.ts` / `zh.ts` 同步。macOS 不显示这个标注。
-- [ ] 用户在 macOS 上走一遍真实界面（这一项由用户做，结果记进 Smoke Ledger）：在选择器里选中 Antigravity 并看到首次使用提示；在聊天里点权限卡片的允许和拒绝；制造一次会话丢失，看提示条和新会话分界线；在 Composer 里切换模型和思考强度。
+- [x] 用户在 macOS 上走一遍真实界面（这一项由用户做，结果记进 Smoke Ledger）：在选择器里选中 Antigravity 并看到首次使用提示；在聊天里点权限卡片的允许和拒绝；制造一次会话丢失，看提示条和新会话分界线；在 Composer 里切换模型和思考强度。
 - [ ] 上面全部完成后把 `antigravity_runtime` 的 `exposedInPicker` 改成 `true`。现有「rollout 关闭时 404、不拉起 `agy`」的测试改为用测试专用开关模拟关闭，不删。
 - 不做：CI 上的 Windows / Linux 验证；#9b 未登录真实样本继续缺失（`-32000` 分类由离线 contract test 覆盖，`/usage` 失败时设置页显示「未知」），等有未登录环境或用户反馈时再补。
 ### Phase 7 — 定时任务
@@ -269,3 +269,4 @@
 |---|---|---|---|---|
 | 2026-12-02 | macOS arm64，`agy` 1.5.21，探针脚本（不是 CodePilot） | 握手、文本、工具允许 / 拒绝、取消、resume / load、配置切换、图片、文件、双会话并行、headless、`/usage`、跳过权限参数 | ✅ 协议层通过 | `docs/research/antigravity-acp-poc/fixtures/` |
 | 2026-12-02 | macOS arm64，CodePilot dev（隔离 DB）+ 真实 `agy` 1.5.21 | 真实 smoke #1–#8、#9a（缺 `agy`）、四档权限对比、浏览器 Rollout 关/开与 D5 `/usage`、全量 `argv` 与 ACP 帧审计（45 c2s / 384 s2c） | ✅ 通过（#9b 未登录因合规边界不动本机登录态，留待独立未登录环境） | 详见上方 Phase 6 清单（19 条临时会话已用 `agy conversations clean` 清理） |
+| 2026-12-02 | macOS arm64，CodePilot（`5e699cbd`）+ 真实 `agy`，用户手动 | 选择器选中 Antigravity 与首次使用提示、权限卡片允许 / 拒绝、会话丢失提示条与新会话分界线、Composer 切换模型与思考强度 | ✅ 通过 | 用户口头确认 |
