@@ -11,6 +11,8 @@
  * 3. GET /api/providers/models auto-heals stale default on page load
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {

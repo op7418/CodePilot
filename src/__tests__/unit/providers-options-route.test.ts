@@ -21,6 +21,8 @@
  * refactor stops refetching, this test fails loudly.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";

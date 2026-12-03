@@ -21,6 +21,8 @@
  * mocks on the verification path.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

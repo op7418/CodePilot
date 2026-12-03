@@ -11,6 +11,8 @@
  *      to the configured workspace; widget open) and answers initialize.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

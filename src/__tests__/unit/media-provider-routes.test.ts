@@ -15,6 +15,8 @@
  *      row is deleted, retyped, or has its key cleared.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { NextRequest } from 'next/server';

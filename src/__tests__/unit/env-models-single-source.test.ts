@@ -11,6 +11,8 @@
  * 本文件钉住:(a) route 真实返回包含 fable-5 / opus-4-8 及其能力;
  * (b) 三个消费方不许再各自硬编码一份。
  */
+import '../db-isolation.setup';
+
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

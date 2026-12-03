@@ -25,6 +25,8 @@
  * extends scope, add a separate test file for model-level parity.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveEffectiveProviderId } from '@/lib/harness/settings-effective-provider';

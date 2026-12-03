@@ -22,6 +22,8 @@
  * just the bridge's wrapping behaviour.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {

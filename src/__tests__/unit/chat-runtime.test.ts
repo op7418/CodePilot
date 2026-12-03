@@ -17,6 +17,8 @@
  * getActiveChatRuntime() must succeed.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { getActiveChatRuntime, isChatRuntimeParam, resolveChatRuntimeParam, chatRuntimeParamForSession } from '../../lib/chat-runtime';

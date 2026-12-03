@@ -1,3 +1,5 @@
+import '../db-isolation.setup';
+
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { compareAndSetSettingIfBlank, getSetting, setSetting } from '@/lib/db';

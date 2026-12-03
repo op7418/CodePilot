@@ -16,6 +16,8 @@
  *      against the per-worker temp DB (db-isolation.setup.ts).
  */
 
+import '../db-isolation.setup';
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Query } from '@anthropic-ai/claude-agent-sdk';

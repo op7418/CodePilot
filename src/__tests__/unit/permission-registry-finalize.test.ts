@@ -16,6 +16,8 @@
  * DB hits the per-worker isolated temp DB (db-isolation.setup.ts), not the
  * user's real codepilot.db.
  */
+import '../db-isolation.setup';
+
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {

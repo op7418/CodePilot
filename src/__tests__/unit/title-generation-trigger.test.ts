@@ -17,6 +17,8 @@
  *   - firing on a later turn → a chat gets renamed out from under the user
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';

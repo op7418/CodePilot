@@ -1,3 +1,5 @@
+import '../db-isolation.setup';
+
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createProvider, deleteProvider, getAllModelsForProvider, upsertProviderModel } from '@/lib/db';

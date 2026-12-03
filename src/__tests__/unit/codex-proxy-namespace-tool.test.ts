@@ -24,6 +24,8 @@
  *      speculative entries.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -20,6 +20,8 @@
  * must write NOTHING to shared session state.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 

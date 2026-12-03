@@ -18,6 +18,8 @@
  * place. The point is the wire, not a helper's opinion.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 

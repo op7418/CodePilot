@@ -16,6 +16,8 @@
  * route handlers, the shipping options assembly and the shipping registry.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -3,6 +3,8 @@
  * Exercises REAL code paths including DB providers and API route handler.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {

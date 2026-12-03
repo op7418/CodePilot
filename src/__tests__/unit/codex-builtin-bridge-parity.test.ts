@@ -20,6 +20,8 @@
  * across ESM dynamic imports isn't worth the test gymnastics).
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

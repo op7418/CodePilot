@@ -27,6 +27,8 @@
  * below so enabling timeouts stays an explicit product decision.
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

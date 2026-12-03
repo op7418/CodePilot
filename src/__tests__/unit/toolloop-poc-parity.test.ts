@@ -39,6 +39,8 @@
  *     src/__tests__/unit/toolloop-poc-parity.test.ts
  */
 
+import '../db-isolation.setup';
+
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -7,6 +7,8 @@
  * Responses factory with a synthetic capture fetch; no real key or user data
  * enters this test.
  */
+import '../db-isolation.setup';
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateText } from 'ai';

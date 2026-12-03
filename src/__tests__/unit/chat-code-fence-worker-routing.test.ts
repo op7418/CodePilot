@@ -30,6 +30,8 @@
  * Run: node --import tsx --test --import ./src/__tests__/db-isolation.setup.ts \
  *   src/__tests__/unit/chat-code-fence-worker-routing.test.ts
  */
+import '../db-isolation.setup';
+
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
