@@ -365,7 +365,16 @@ export function runToolLoopAgentPoc(options: AgentLoopOptions): ReadableStream<s
         // tool) — not a shape CodePilot's assembled tools produce.
         const agent = new ToolLoopAgent({
           model: languageModel,
-          ...(effectiveSystemPrompt ? { instructions: effectiveSystemPrompt } : {}),
+          // Same system-prompt cache breakpoint as agent-loop.ts (wire parity).
+          ...(effectiveSystemPrompt ? {
+            instructions: config.sdkType === 'anthropic' && !isThirdPartyProxy
+              ? {
+                  role: 'system' as const,
+                  content: effectiveSystemPrompt,
+                  providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' as const } } },
+                }
+              : effectiveSystemPrompt,
+          } : {}),
           tools: hasTools ? tools : undefined,
           ...(activeToolNames ? { activeTools: activeToolNames } : {}),
           toolChoice: hasTools ? 'auto' : 'none',
