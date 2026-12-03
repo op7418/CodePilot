@@ -174,23 +174,23 @@ describe('notify_on_complete normalization (v7 fix)', () => {
     // Anchor to the actual `fetch(... /api/tasks/schedule ...)` call,
     // not the first textual mention of the path (which would sweep in
     // schema declarations + the function-param destructuring upstream).
-    const fetchBlock = src.match(
-      /fetch\([^)]*\/api\/tasks\/schedule[\s\S]*?body:\s*JSON\.stringify\(\{([\s\S]*?)\}\)/,
+    const callBlock = src.match(
+      /createScheduledTaskFromInput\(\{([\s\S]*?)\}\)/,
     );
-    assert.ok(fetchBlock, 'expected a fetch call targeting /api/tasks/schedule with a JSON.stringify body');
-    const bodyContent = fetchBlock![1];
+    assert.ok(callBlock, 'expected a createScheduledTaskFromInput({...}) call in builtin-tools/notification.ts');
+    const bodyContent = callBlock![1];
     // Reject ES6 shorthand: `notify_on_complete` followed by `,` or `}`
     // without the `:` separator that pairs it with a normalized 0/1 value.
     assert.doesNotMatch(
       bodyContent,
       /\bnotify_on_complete\s*[,}]/,
-      'POST body must not include `notify_on_complete` as ES6 shorthand — that smuggles the raw boolean back into SQLite',
+      'service call must not include `notify_on_complete` as ES6 shorthand — that smuggles the raw boolean back into SQLite',
     );
     // Positive: the body must reference `notify_on_complete: <0/1 expr>`.
     assert.match(
       bodyContent,
       /notify_on_complete:\s*(notifyFlag|[01]\b|.*\?\s*[01]\s*:\s*[01])/,
-      'POST body must explicitly bind notify_on_complete to a 0/1 value (notifyFlag local var or ternary)',
+      'service call must explicitly bind notify_on_complete to a 0/1 value (notifyFlag local var or ternary)',
     );
   });
 });

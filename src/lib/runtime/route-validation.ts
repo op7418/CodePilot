@@ -15,6 +15,8 @@ import {
 } from '@/lib/antigravity/models';
 import { isRuntimeRolloutEnabled } from './runtime-catalog';
 import { isServerRecoverySafeMode } from '@/lib/server-recovery-safe-mode';
+import { findClaudeBinary } from '@/lib/platform';
+import { getCachedModels } from '@/lib/agent-sdk-capabilities';
 import type { RuntimeRouteIdentity } from './continuation-policy';
 
 export type RouteValidationErrorCode =
@@ -32,6 +34,7 @@ export async function validateRuntimeRoute(
   route: RuntimeRouteIdentity,
   fetchCodexModels = buildCodexProviderModelGroup,
   fetchAntigravityModels = buildAntigravityProviderModelGroup,
+  hasClaudeBinary: () => boolean = () => Boolean(findClaudeBinary()),
 ): Promise<RouteValidationResult> {
   if (!route.providerId || !route.modelId) return { ok: false, code: 'INVALID_ROUTE_MODEL' };
 
@@ -104,9 +107,11 @@ export async function validateRuntimeRoute(
     if (route.runtimeId === 'codex_runtime') {
       return { ok: false, code: 'RUNTIME_ROUTE_INCOMPATIBLE' };
     }
-    const exists = ENV_CLAUDE_CODE_MODELS.some(model =>
+    const existsInCatalog = ENV_CLAUDE_CODE_MODELS.some(model =>
       model.modelId === route.modelId || model.upstreamModelId === route.modelId);
-    if (!exists) return { ok: false, code: 'INVALID_ROUTE_MODEL' };
+    const existsInSdkCache = route.runtimeId === 'claude_code'
+      && getCachedModels('env').some(model => model.value === route.modelId);
+    if (!existsInCatalog && !existsInSdkCache) return { ok: false, code: 'INVALID_ROUTE_MODEL' };
   } else {
     const virtual = listManagedVirtualProviderModelGroups()
       .find(group => group.providerId === route.providerId);
@@ -145,9 +150,23 @@ export async function validateRuntimeRoute(
   }
 
   resolved ??= resolveRouteProvider();
-  if (resolved.invalidReason === 'credentials-missing'
-    || resolved.invalidReason === 'credentials-unreadable'
-    || !resolved.hasCredentials) {
+  // #689 — Claude Pro/Max subscription auth is managed by the official Claude Code
+  // CLI (stored in OS keychain / Claude auth state, which CodePilot must never read).
+  // Allow saving/creating `env` + `claude_code` routes whenever the CLI binary is
+  // installed; unauthenticated users get the CLI's own `Not logged in` flow on send.
+  // Keep strict `hasCredentials` enforcement for `env` + `codepilot_runtime` and DB providers.
+  const allowEnvClaudeCliSubscription =
+    route.providerId === 'env'
+    && route.runtimeId === 'claude_code'
+    && hasClaudeBinary();
+  if (
+    !allowEnvClaudeCliSubscription
+    && (
+      resolved.invalidReason === 'credentials-missing'
+      || resolved.invalidReason === 'credentials-unreadable'
+      || !resolved.hasCredentials
+    )
+  ) {
     return { ok: false, code: 'ROUTE_CREDENTIALS_UNAVAILABLE' };
   }
   if (resolved.invalidReason) return { ok: false, code: 'INVALID_ROUTE_PROVIDER' };

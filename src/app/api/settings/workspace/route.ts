@@ -24,6 +24,9 @@ import {
   inspectAssistantRuntimeRoute,
 } from '@/lib/runtime/automatic-session-route';
 import { validateRuntimeRoute } from '@/lib/runtime/route-validation';
+import { validatePrivilegedLocalMutation } from '@/lib/local-request-guard';
+import { validateSafeWorkspacePath } from '@/lib/workspace-path-policy';
+import { assertRealPathInBase } from '@/lib/files';
 import { isHeartbeatContentEmpty } from '@/lib/heartbeat';
 
 export async function GET() {
@@ -184,6 +187,11 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
+  const guardError = validatePrivilegedLocalMutation(request);
+  if (guardError) {
+    return NextResponse.json({ error: guardError.error }, { status: guardError.status });
+  }
+
   try {
     const body = await request.json();
     const { path: workspacePath, initialize, resetOnboarding, ifUnconfigured } = body as {
@@ -197,6 +205,15 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid workspace path' }, { status: 400 });
     }
 
+    const pathCheck = validateSafeWorkspacePath(workspacePath);
+    if (!pathCheck.ok) {
+      return NextResponse.json(
+        { error: pathCheck.error, code: 'unsafe_workspace_path' },
+        { status: 403 },
+      );
+    }
+    const safeWorkspacePath = pathCheck.canonicalPath;
+
     // Automatic bootstrap is a distinct, fail-closed path. It never replaces
     // a non-blank existing value and never creates an onboarding chat.
     if (ifUnconfigured) {
@@ -207,7 +224,7 @@ export async function PUT(request: NextRequest) {
         );
       }
       try {
-        const result = await bootstrapDefaultAssistantWorkspace(workspacePath);
+        const result = await bootstrapDefaultAssistantWorkspace(safeWorkspacePath);
         const { reconcileAssistantHeartbeat } = await import('@/lib/assistant-heartbeat');
         const heartbeat = await reconcileAssistantHeartbeat();
         return NextResponse.json({ success: true, ...result, heartbeat });
@@ -226,7 +243,7 @@ export async function PUT(request: NextRequest) {
     let pathExists = false;
     let isDirectory = false;
     try {
-      const stat = fs.statSync(workspacePath);
+      const stat = fs.statSync(safeWorkspacePath);
       pathExists = true;
       isDirectory = stat.isDirectory();
     } catch { /* path doesn't exist */ }
@@ -241,7 +258,7 @@ export async function PUT(request: NextRequest) {
       }
       // Create the directory for initialization
       try {
-        fs.mkdirSync(workspacePath, { recursive: true });
+        fs.mkdirSync(safeWorkspacePath, { recursive: true });
       } catch (mkdirErr) {
         return NextResponse.json(
           { error: `Failed to create directory: ${mkdirErr instanceof Error ? mkdirErr.message : 'unknown error'}`, code: 'mkdir_failed' },
@@ -257,7 +274,7 @@ export async function PUT(request: NextRequest) {
 
     // Check read/write permissions (on existing or newly created directory)
     try {
-      fs.accessSync(workspacePath, fs.constants.R_OK | fs.constants.W_OK);
+      fs.accessSync(safeWorkspacePath, fs.constants.R_OK | fs.constants.W_OK);
     } catch {
       return NextResponse.json(
         { error: 'Directory is not readable/writable.', code: 'permission_denied' },
@@ -269,7 +286,7 @@ export async function PUT(request: NextRequest) {
     let createdFiles: string[] = [];
     if (initialize) {
       try {
-        createdFiles = initializeWorkspace(workspacePath);
+        createdFiles = initializeWorkspace(safeWorkspacePath);
       } catch (initErr) {
         return NextResponse.json(
           { error: `Failed to initialize workspace: ${initErr instanceof Error ? initErr.message : 'unknown error'}`, code: 'init_failed' },
@@ -280,8 +297,8 @@ export async function PUT(request: NextRequest) {
 
     if (resetOnboarding) {
       try {
-        const state = loadState(workspacePath);
-        saveState(workspacePath, { ...state, onboardingComplete: false });
+        const state = loadState(safeWorkspacePath);
+        saveState(safeWorkspacePath, { ...state, onboardingComplete: false });
       } catch (resetErr) {
         return NextResponse.json(
           { error: `Failed to reset onboarding: ${resetErr instanceof Error ? resetErr.message : 'unknown error'}`, code: 'reset_failed' },
@@ -291,7 +308,7 @@ export async function PUT(request: NextRequest) {
     }
 
     // All side-effects succeeded — now commit the setting
-    setSetting(ASSISTANT_WORKSPACE_PATH_SETTING, workspacePath);
+    setSetting(ASSISTANT_WORKSPACE_PATH_SETTING, safeWorkspacePath);
 
     const { reconcileAssistantHeartbeat } = await import('@/lib/assistant-heartbeat');
     const heartbeat = await reconcileAssistantHeartbeat();
@@ -335,11 +352,13 @@ export async function PATCH(request: NextRequest) {
         for (const variant of soulVariants) {
           const soulPath = path.join(workspacePath, variant);
           if (fs.existsSync(soulPath)) {
-            const content = fs.readFileSync(soulPath, 'utf-8');
+            const safeSoul = await assertRealPathInBase(soulPath, workspacePath);
+            if (!safeSoul) continue;
+            const content = fs.readFileSync(safeSoul, 'utf-8');
             // Remove ## Buddy Trait section (everything from the heading to the next ## or end of file)
             const cleaned = content.replace(/\n*## Buddy Trait[\s\S]*?(?=\n## |\n*$)/, '');
             if (cleaned !== content) {
-              fs.writeFileSync(soulPath, cleaned.trimEnd() + '\n', 'utf-8');
+              fs.writeFileSync(safeSoul, cleaned.trimEnd() + '\n', 'utf-8');
             }
             break;
           }

@@ -418,6 +418,67 @@ export function buildMentionAppend(
   return sections.length > 0 ? `\n\n${sections.join('\n\n')}` : '';
 }
 
+export interface RestorableQueuedMessage {
+  content: string;
+  displayOverride?: string;
+  files?: FileAttachment[];
+}
+
+export interface RestoredQueueDraft {
+  text: string;
+  files: FileAttachment[];
+  directoryRefs: string[];
+}
+
+/**
+ * Restore queued messages back into the composer draft when the user clicks Stop (#665).
+ * Preserves chronological order (queued items ahead of any text already typed in the draft),
+ * keeps directory references separate from file attachments, and never triggers auto-send.
+ */
+export function buildRestoredQueueDraft(
+  existingDraft: string,
+  queued: ReadonlyArray<RestorableQueuedMessage>,
+): RestoredQueueDraft {
+  const queuedParts: string[] = [];
+  const files: FileAttachment[] = [];
+  const directoryRefs: string[] = [];
+  const seenDirs = new Set<string>();
+
+  for (const item of queued) {
+    const rawText = (item.displayOverride || item.content || '').trim();
+    const hasFiles = (item.files?.length ?? 0) > 0;
+    // File-only sends substitute a synthetic English prompt for the model; don't
+    // re-inject that placeholder into the user's textarea when restoring attachments.
+    const isSyntheticFilePlaceholder =
+      hasFiles
+      && !item.displayOverride
+      && rawText === 'Please review the attached file(s).';
+    if (rawText && !isSyntheticFilePlaceholder) queuedParts.push(rawText);
+    for (const file of item.files ?? []) {
+      if (file.type === DIRECTORY_ATTACHMENT_MIME && file.filePath) {
+        if (!seenDirs.has(file.filePath)) {
+          seenDirs.add(file.filePath);
+          directoryRefs.push(file.filePath);
+        }
+      } else {
+        files.push(file);
+      }
+    }
+  }
+
+  const trimmedExisting = existingDraft.trim();
+  const allParts = [
+    ...queuedParts,
+    ...(trimmedExisting ? [trimmedExisting] : []),
+  ];
+
+  return {
+    text: allParts.join('\n\n'),
+    files,
+    directoryRefs,
+  };
+}
+
 /**
  * Compose the final content sent to the model: user-typed content +
  * the mention append block, then trimmed.

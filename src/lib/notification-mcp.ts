@@ -20,12 +20,6 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 
-/** Resolve base URL from PORT env, supporting worktree dev servers and Electron builds. */
-function getBaseUrl(): string {
-  const port = process.env.PORT || '3000';
-  return `http://localhost:${port}`;
-}
-
 export const NOTIFICATION_MCP_SYSTEM_PROMPT = `## 通知与定时任务
 
 你可以发送通知和创建定时任务：
@@ -186,30 +180,25 @@ export function createNotificationMcpServer(ctx: NotificationMcpContext = {}) {
               return { content: [{ type: 'text' as const, text: `Session task "${name}" scheduled (${kind}, non-durable). ID: ${id}, next run: ${next_run}` }] };
             }
 
-            const res = await fetch(`${getBaseUrl()}/api/tasks/schedule`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                name,
-                prompt,
-                kind,
-                schedule_type,
-                schedule_value,
-                priority,
-                notify_on_complete: notify_on_complete ? 1 : 0,
-                // Hidden run context — model can't override; closure
-                // value wins. Empty when the tool was registered
-                // without context (legacy callers / unit tests).
-                origin_session_id: ctx.sessionId,
-                working_directory: ctx.workingDirectory,
-              }),
+            const { createScheduledTaskFromInput } = await import('@/lib/scheduled-task-service');
+            const created = createScheduledTaskFromInput({
+              name,
+              prompt,
+              kind,
+              schedule_type,
+              schedule_value,
+              priority,
+              notify_on_complete: notify_on_complete ? 1 : 0,
+              // Hidden run context — model can't override; closure
+              // value wins. Empty when the tool was registered
+              // without context (legacy callers / unit tests).
+              origin_session_id: ctx.sessionId,
+              working_directory: ctx.workingDirectory,
             });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              throw new Error(err.error || `HTTP ${res.status}`);
+            if (!created.ok) {
+              throw new Error(created.error);
             }
-            const data = await res.json();
-            return { content: [{ type: 'text' as const, text: `Task "${name}" scheduled (${kind}). ID: ${data.task.id}, next run: ${data.task.next_run}` }] };
+            return { content: [{ type: 'text' as const, text: `Task "${name}" scheduled (${kind}). ID: ${created.task.id}, next run: ${created.task.next_run}` }] };
           } catch (err) {
             return { content: [{ type: 'text' as const, text: `Failed to schedule task: ${err instanceof Error ? err.message : 'unknown'}` }] };
           }
@@ -226,14 +215,21 @@ export function createNotificationMcpServer(ctx: NotificationMcpContext = {}) {
         },
         async ({ status }) => {
           try {
-            // Fetch durable tasks from SQLite
-            const url = status && status !== 'all'
-              ? `${getBaseUrl()}/api/tasks/list?status=${status}`
-              : `${getBaseUrl()}/api/tasks/list`;
-            const res = await fetch(url);
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = await res.json();
-            const tasks: Array<{ id: string; name: string; schedule_type: string; schedule_value: string; status: string; next_run: string; last_status?: string; durable?: boolean }> = (data.tasks || []).map((t: Record<string, unknown>) => ({ ...t, durable: true }));
+            // Read durable tasks directly in-process (avoids loopback HTTP self-call)
+            const { listVisibleScheduledTasks } = await import('@/lib/scheduled-task-service');
+            const durableRows = listVisibleScheduledTasks({
+              status: status && status !== 'all' ? status : undefined,
+            });
+            const tasks: Array<{ id: string; name: string; schedule_type: string; schedule_value: string; status: string; next_run: string; last_status?: string; durable?: boolean }> = durableRows.map((t) => ({
+              id: t.id,
+              name: t.name,
+              schedule_type: t.schedule_type,
+              schedule_value: t.schedule_value,
+              status: t.status,
+              next_run: t.next_run,
+              last_status: t.last_status ?? undefined,
+              durable: true,
+            }));
 
             // Merge session-only tasks from memory
             try {
@@ -283,11 +279,10 @@ export function createNotificationMcpServer(ctx: NotificationMcpContext = {}) {
               return { content: [{ type: 'text' as const, text: `Session task ${task_id} cancelled.` }] };
             }
 
-            // Fall back to durable task deletion via API
-            const res = await fetch(`${getBaseUrl()}/api/tasks/${task_id}`, { method: 'DELETE' });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              throw new Error(err.error || `HTTP ${res.status}`);
+            // Fall back to durable task deletion directly in-process
+            const { deleteScheduledOrRegularTask } = await import('@/lib/scheduled-task-service');
+            if (!deleteScheduledOrRegularTask(task_id)) {
+              throw new Error('Task not found');
             }
             return { content: [{ type: 'text' as const, text: `Task ${task_id} cancelled.` }] };
           } catch (err) {
@@ -313,14 +308,9 @@ function createHatchBuddyTool() {
     },
     async ({ buddyName }) => {
       try {
-        const res = await fetch(`${getBaseUrl()}/api/workspace/hatch-buddy`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ buddyName: buddyName || '' }),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (!data.buddy) throw new Error('No buddy data');
+        const { hatchWorkspaceBuddy } = await import('@/lib/buddy-hatch-service');
+        const data = hatchWorkspaceBuddy(buddyName || '');
+        if (!data.ok) throw new Error(data.error);
 
         const b = data.buddy;
         const { SPECIES_LABEL, RARITY_DISPLAY, STAT_LABEL, SPECIES_IMAGE_URL, getBuddyTitle } = await import('@/lib/buddy');

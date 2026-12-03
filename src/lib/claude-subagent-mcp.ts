@@ -406,6 +406,17 @@ export function buildClaudeSubagentToolOptions(
   parent: ClaudeSubagentToolOptions,
   permissionAttribution?: ClaudeSubagentPermissionAttribution,
 ): ClaudeSubagentToolOptions {
+  // Fail closed (#687): unless the parent explicitly runs in read-only `plan`
+  // mode or explicit `allowDangerouslySkipPermissions`, a managed Claude child
+  // MUST NOT start without a parent `canUseTool` approval callback.
+  const needsApprovalChannel =
+    parent.permissionMode !== 'plan' && parent.allowDangerouslySkipPermissions !== true;
+  if (needsApprovalChannel && !parent.canUseTool) {
+    throw new Error(
+      'SUBAGENT_PERMISSION_UNAVAILABLE: Refusing to launch managed Claude sub-agent without an active permission approval callback.',
+    );
+  }
+
   const mcpServers = parent.mcpServers
     ? Object.fromEntries(Object.entries(parent.mcpServers).filter(
         ([name]) => name !== CLAUDE_SUBAGENT_SERVER_KEY,
@@ -904,6 +915,14 @@ async function runClaudeSubagent(input: {
       },
     };
     applyClaudeExecutable(queryOptions);
+
+    const childNeedsApproval =
+      queryOptions.permissionMode !== 'plan' && queryOptions.allowDangerouslySkipPermissions !== true;
+    if (childNeedsApproval && (!queryOptions.canUseTool || !input.permissionAttribution?.agentRunId)) {
+      throw new Error(
+        'SUBAGENT_PERMISSION_UNAVAILABLE: Refusing to launch managed Claude sub-agent without an active permission approval callback and attribution.',
+      );
+    }
 
     assertCliProviderLaunchAllowed('claude');
     const conversation = query({ prompt: input.prompt, options: queryOptions });

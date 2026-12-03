@@ -8,6 +8,7 @@
 
 import type { MCPServerConfig } from '@/types';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { stripLocalApiTokenEnv } from './local-api-token';
 
 // Lazy-load MCP SDK to avoid import errors when not used
 let Client: typeof import('@modelcontextprotocol/sdk/client/index.js').Client;
@@ -321,6 +322,27 @@ export async function disposeAll(): Promise<void> {
 
 // ── Transport creation ──────────────────────────────────────────
 
+/**
+ * Build the `env` passed to MCP SDK `StdioClientTransport`.
+ *
+ * Only forwards keys explicitly configured in `config.env` (never spreads
+ * `process.env` — MCP SDK itself injects the minimal safe defaults like HOME/PATH,
+ * so spreading `process.env` would leak the user's shell API keys and tokens to
+ * third-party MCP servers). Still strips any `CODEPILOT_API_TOKEN*` keys as
+ * defense-in-depth if explicitly configured.
+ */
+export function buildStdioTransportEnv(
+  configEnv?: Record<string, string>,
+): Record<string, string> | undefined {
+  if (!configEnv) return undefined;
+  const sanitized = stripLocalApiTokenEnv({ ...configEnv });
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sanitized)) {
+    if (typeof v === 'string') out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 async function createTransport(config: MCPServerConfig) {
   const transportType = config.type || 'stdio';
 
@@ -330,10 +352,11 @@ async function createTransport(config: MCPServerConfig) {
         const mod = await import('@modelcontextprotocol/sdk/client/stdio.js');
         StdioClientTransport = mod.StdioClientTransport;
       }
+      const env = buildStdioTransportEnv(config.env);
       return new StdioClientTransport({
         command: config.command!,
         args: config.args || [],
-        env: config.env as Record<string, string> | undefined,
+        ...(env ? { env } : {}),
       });
     }
 

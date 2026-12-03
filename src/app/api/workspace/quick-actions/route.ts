@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { quickActionSuggestions } from '@/lib/quick-action-suggestions';
 import { captureAuxiliaryRoute, resolveAuxiliaryProvider, runAuxiliaryText } from '@/lib/auxiliary-provider';
+import { validateLocalRouteRequest } from '@/lib/local-request-guard';
 
 async function respond(retry: boolean) {
   try {
@@ -106,13 +107,13 @@ export async function GET() { return respond(false); }
 /** Explicit retry; respects the provider runner's cooldown and configuration blocks. */
 export async function POST(request: Request) {
   try {
-    const url = new URL(request.url);
-    const target = new URL(`${url.protocol}//${request.headers.get('host') || url.host}`);
-    const site = request.headers.get('sec-fetch-site');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)
-        || request.headers.get('origin') !== target.origin
-        || (site && site !== 'same-origin' && site !== 'none')
-        || request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
+    const check = validateLocalRouteRequest(request, {
+      requireJson: true,
+      requireOrigin: true,
+      allowFetchSiteNone: true,
+      enforceAppToken: true,
+    });
+    if (!check.ok) {
       return NextResponse.json({ error: 'forbidden' }, { status: 403 });
     }
     const body = await request.json();

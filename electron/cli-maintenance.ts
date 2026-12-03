@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import {
   findClaudeBinary,
+  findExecutablesInPathWindows,
   getClaudeVersion,
   getExpandedPath,
   invalidateClaudePathCache,
@@ -48,6 +49,7 @@ interface CliMaintenanceOptions {
   platform: NodeJS.Platform;
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   getServerBaseUrl: () => string | null;
+  getServerAuthHeaders?: (targetUrl: string) => Record<string, string>;
   getActiveWork: () => Promise<Array<'chat' | 'bridge' | 'task'>>;
   isAppQuitting: () => boolean;
 }
@@ -86,6 +88,7 @@ let initialized = false;
 let platform: NodeJS.Platform = process.platform;
 let trustedSender: CliMaintenanceOptions['isTrustedSender'] = () => false;
 let getServerBaseUrl: CliMaintenanceOptions['getServerBaseUrl'] = () => null;
+let getServerAuthHeaders: NonNullable<CliMaintenanceOptions['getServerAuthHeaders']> = () => ({});
 let getActiveWork: CliMaintenanceOptions['getActiveWork'] = async () => [];
 let isAppQuitting: CliMaintenanceOptions['isAppQuitting'] = () => false;
 let activeOperation: ActiveOperation | null = null;
@@ -121,9 +124,11 @@ function realPathOrSelf(binaryPath: string): string {
 }
 
 function executableCandidates(name: string): string[] {
+  if (platform === 'win32') {
+    return findExecutablesInPathWindows(name, getExpandedPath());
+  }
   try {
-    const command = platform === 'win32' ? 'where.exe' : '/usr/bin/which';
-    const output = execFileSync(command, [name], {
+    const output = execFileSync('/usr/bin/which', [name], {
       encoding: 'utf8',
       timeout: 3_000,
       windowsHide: true,
@@ -290,8 +295,10 @@ async function fetchCodexStatus(): Promise<{
   const baseUrl = getServerBaseUrl();
   if (!baseUrl) return { binary: null, version: null, minimum: null, compatibility: 'unknown' };
   try {
-    const response = await fetch(`${baseUrl}/api/codex/status`, {
+    const url = `${baseUrl}/api/codex/status`;
+    const response = await fetch(url, {
       cache: 'no-store',
+      headers: getServerAuthHeaders(url),
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
     const data = await response.json() as {
@@ -541,9 +548,10 @@ async function postLease(
   const baseUrl = getServerBaseUrl();
   if (!baseUrl) return { ok: false, errorCode: 'activity_unavailable' };
   try {
-    const response = await fetch(`${baseUrl}/api/cli-maintenance/lease`, {
+    const url = `${baseUrl}/api/cli-maintenance/lease`;
+    const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getServerAuthHeaders(url) },
       body: JSON.stringify({ action, provider, leaseId }),
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
@@ -562,9 +570,11 @@ async function invalidateProvider(provider: CliProvider): Promise<void> {
   const baseUrl = getServerBaseUrl();
   if (!baseUrl) return;
   const endpoint = provider === 'claude' ? '/api/claude-status/invalidate' : '/api/codex/status';
-  await fetch(`${baseUrl}${endpoint}`, {
+  const url = `${baseUrl}${endpoint}`;
+  await fetch(url, {
     method: 'POST',
     cache: 'no-store',
+    headers: getServerAuthHeaders(url),
     signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
   }).catch(() => undefined);
 }
@@ -838,6 +848,7 @@ export function initCliMaintenance(options: CliMaintenanceOptions): CliMaintenan
   platform = options.platform;
   trustedSender = options.isTrustedSender;
   getServerBaseUrl = options.getServerBaseUrl;
+  getServerAuthHeaders = options.getServerAuthHeaders ?? (() => ({}));
   getActiveWork = options.getActiveWork;
   isAppQuitting = options.isAppQuitting;
   if (!initialized) {

@@ -176,8 +176,12 @@ export function registerPendingPermission(
       timer,
     });
 
-    // Auto-deny if the abort signal fires (client disconnect / stop button)
+    // Auto-deny if the abort signal is already aborted or fires later (client disconnect / stop button)
     if (abortSignal) {
+      if (abortSignal.aborted) {
+        denyAndRemove(id, 'Request aborted');
+        return;
+      }
       abortSignal.addEventListener('abort', () => denyAndRemove(id, 'Request aborted'), { once: true });
     }
   });

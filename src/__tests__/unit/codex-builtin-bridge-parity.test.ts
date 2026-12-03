@@ -267,6 +267,20 @@ describe('codepilot_cancel_task — tries session-only first before falling thro
   });
 
   it('falls through to durable DELETE when the id is NOT in the session map', async () => {
+    const { createScheduledTask, listScheduledTasks } = await import('@/lib/db');
+    const created = createScheduledTask({
+      name: 'durable-to-cancel',
+      prompt: 'ping',
+      schedule_type: 'interval',
+      schedule_value: '1h',
+      kind: 'reminder',
+      next_run: new Date(Date.now() + 3600_000).toISOString(),
+      status: 'active',
+      priority: 'normal',
+      notify_on_complete: 1,
+      consecutive_errors: 0,
+      permanent: 0,
+    });
     const bridge = createCodePilotBuiltinTools({
       sessionId: 'chat-1',
       targetProviderId: 'prov-glm',
@@ -275,15 +289,16 @@ describe('codepilot_cancel_task — tries session-only first before falling thro
       execute?: (input: unknown, opts?: unknown) => Promise<unknown>;
     }).execute;
     const origFetch = globalThis.fetch;
-    let url = '';
-    globalThis.fetch = async (req: unknown) => {
-      url = typeof req === 'string' ? req : (req as Request).url;
-      return new Response('{}', { status: 200 }) as unknown as Response;
+    let fetchCalled = false;
+    globalThis.fetch = async (...args: unknown[]) => {
+      fetchCalled = true;
+      return origFetch(...(args as Parameters<typeof origFetch>));
     };
     try {
-      const result = await exec!({ task_id: 'durable-id-1' }, {});
-      assert.match(url, /\/api\/tasks\/durable-id-1$/);
-      assert.match(String(result), /Task durable-id-1 cancelled/);
+      const result = await exec!({ task_id: created.id }, {});
+      assert.equal(fetchCalled, false, 'durable cancel runs in-process without loopback HTTP');
+      assert.match(String(result), new RegExp(`Task ${created.id} cancelled`));
+      assert.equal(listScheduledTasks().some((t) => t.id === created.id), false);
     } finally {
       globalThis.fetch = origFetch;
     }

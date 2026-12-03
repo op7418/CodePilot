@@ -136,11 +136,13 @@ export function getClaudeCandidatePaths(): string[] {
     const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
     const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const exts = ['.cmd', '.exe', '.bat', ''];
-    // Native first, then bun, then npm paths
+    // Native first, then bun, volta, then npm paths
     const baseDirs = [
       path.join(home, '.local', 'bin'),
       path.join(home, '.claude', 'bin'),
       path.join(home, '.bun', 'bin'),
+      path.join(localAppData, 'Volta', 'bin'),
+      path.join(home, '.volta', 'bin'),
       path.join(appData, 'npm'),
       path.join(localAppData, 'npm'),
       path.join(home, '.npm-global', 'bin'),
@@ -171,29 +173,134 @@ export interface ClaudeInstallInfo {
 }
 
 /**
+ * Pure-Node Windows PATH scanner that avoids spawning `where.exe` (which emits
+ * OEM CP936/GBK on Chinese Windows and corrupts non-ASCII usernames when
+ * decoded as UTF-8 — #691).
+ *
+ * Security invariants:
+ * - Skips empty entries and relative paths (only `path.win32.isAbsolute(dir)`
+ *   is accepted), preventing CWD binary hijacking.
+ * - Callers running `--version` on returned `.cmd`/`.bat` files MUST pass only
+ *   hardcoded constant argv arrays (never user/model input — BatBadBut guard).
+ */
+export function findExecutablesInPathWindows(
+  name: string,
+  pathEnv: string,
+  options?: {
+    extensions?: readonly string[];
+    existsSync?: (p: string) => boolean;
+    statSync?: (p: string) => { isFile: () => boolean };
+  },
+): string[] {
+  const extensions = options?.extensions ?? ['.exe', '.cmd', '.bat', ''];
+  const checkExists = options?.existsSync ?? fs.existsSync;
+  const checkStat = options?.statSync ?? fs.statSync;
+  const trimmedName = name.trim();
+  if (!trimmedName) return [];
+  const hasExplicitExt = /\.(?:exe|cmd|bat|com|ps1)$/i.test(trimmedName);
+  const extsToTry = hasExplicitExt ? [''] : extensions;
+
+  const found: string[] = [];
+  const seenLower = new Set<string>();
+
+  for (const rawDir of pathEnv.split(';')) {
+    const dir = rawDir.trim().replace(/^"+|"+$/g, '');
+    // Reject empty and relative PATH entries to prevent CWD shadowing.
+    if (!dir || !path.win32.isAbsolute(dir)) continue;
+
+    for (const ext of extsToTry) {
+      const candidate = path.win32.join(dir, trimmedName + ext);
+      const key = candidate.toLowerCase();
+      if (seenLower.has(key)) continue;
+      try {
+        if (checkExists(candidate) && checkStat(candidate).isFile()) {
+          seenLower.add(key);
+          found.push(candidate);
+        }
+      } catch {
+        // Permission denied or broken entry — skip
+      }
+    }
+  }
+  return found;
+}
+
+const NPM_CLAUDE_PKG_ROOT_RE = /^(.*[/\\]node_modules[/\\]@anthropic-ai[/\\]claude-code)(?:[/\\]|$)/i;
+
+/**
+ * Derive deduplication identity keys for a detected Claude CLI path (#623):
+ * - canonical realPath
+ * - npm package root (`.../node_modules/@anthropic-ai/claude-code`) so a
+ *   wrapper script and its underlying package binary are counted once
+ * - POSIX `dev:ino` inode pair so hard links resolve to one installation
+ * - Windows same-dir basename key (stripped of `.exe`/`.cmd`/`.bat`)
+ */
+export function extractClaudeInstallIdentityKeys(
+  candidatePath: string,
+  realPath: string,
+  options?: { isWin?: boolean; stat?: { dev: number; ino: number } | null },
+): string[] {
+  const isWin = options?.isWin ?? isWindows;
+  const keys = new Set<string>([isWin ? realPath.toLowerCase() : realPath]);
+
+  for (const p of [candidatePath, realPath]) {
+    const m = p.match(NPM_CLAUDE_PKG_ROOT_RE);
+    if (m?.[1]) {
+      const pkgKey = `npm-pkg:${m[1].replace(/\\/g, '/').toLowerCase()}`;
+      keys.add(pkgKey);
+    }
+  }
+
+  if (isWin) {
+    const winDirKey = path.join(
+      path.dirname(realPath),
+      path.basename(realPath).replace(/\.(exe|cmd|bat)$/i, ''),
+    ).toLowerCase();
+    keys.add(winDirKey);
+  } else {
+    let statInfo = options?.stat;
+    if (statInfo === undefined) {
+      try {
+        const s = fs.statSync(realPath);
+        statInfo = { dev: s.dev, ino: s.ino };
+      } catch {
+        statInfo = null;
+      }
+    }
+    if (statInfo && statInfo.ino > 0) {
+      keys.add(`ino:${statInfo.dev}:${statInfo.ino}`);
+    }
+  }
+
+  return [...keys];
+}
+
+/**
  * Detect ALL Claude CLI installations on the system.
  * Used to warn about conflicts when multiple versions coexist.
  */
 export function findAllClaudeBinaries(): ClaudeInstallInfo[] {
   const results: ClaudeInstallInfo[] = [];
-  const seenReal = new Set<string>();
+  const seenKeys = new Set<string>();
 
   function tryAdd(p: string) {
     try {
       let realPath: string;
       try { realPath = fs.realpathSync.native(p); } catch { realPath = p; }
-      if (seenReal.has(realPath)) return;
 
-      // On Windows, installers create multiple variants in the same directory:
-      // native: claude.exe + claude (shell script), npm: claude.cmd + claude, etc.
-      // Deduplicate by dir + base name stripped of all executable extensions.
-      // Only record the dirKey AFTER --version succeeds, so a broken .cmd
-      // wrapper doesn't hide a working .exe in the same directory.
-      let winDirKey: string | undefined;
-      if (isWindows) {
-        winDirKey = path.join(path.dirname(realPath), path.basename(realPath).replace(/\.(exe|cmd|bat)$/i, '')).toLowerCase();
-        if (seenReal.has(winDirKey)) return;
+      let statInfo: { dev: number; ino: number } | null = null;
+      if (!isWindows) {
+        try {
+          const st = fs.statSync(realPath);
+          statInfo = { dev: st.dev, ino: st.ino };
+        } catch { /* ignore */ }
       }
+
+      const identityKeys = extractClaudeInstallIdentityKeys(p, realPath, {
+        isWin: isWindows,
+        stat: statInfo,
+      });
+      if (identityKeys.some((k) => seenKeys.has(k))) return;
 
       const out = execFileSync(p, ['--version'], {
         timeout: 3000,
@@ -201,8 +308,7 @@ export function findAllClaudeBinaries(): ClaudeInstallInfo[] {
         shell: needsShell(p),
         encoding: 'utf-8',
       });
-      seenReal.add(realPath);
-      if (winDirKey) seenReal.add(winDirKey);
+      for (const k of identityKeys) seenKeys.add(k);
       results.push({ path: p, version: out.trim() || null, type: classifyClaudePath(p) });
     } catch {
       // not found at this path
@@ -214,23 +320,26 @@ export function findAllClaudeBinaries(): ClaudeInstallInfo[] {
     tryAdd(p);
   }
 
-  // Also scan PATH via which/where to catch bun, custom, or other non-standard installs
-  try {
-    const cmd = isWindows ? 'where' : '/usr/bin/which';
-    const args = isWindows ? ['claude'] : ['-a', 'claude']; // -a = show ALL matches
-    const result = execFileSync(cmd, args, {
-      timeout: 3000,
-      stdio: 'pipe',
-      env: { ...process.env, PATH: getExpandedPath() },
-      shell: isWindows,
-      encoding: 'utf-8',
-    });
-    for (const line of result.trim().split(/\r?\n/)) {
-      const candidate = line.trim();
-      if (candidate) tryAdd(candidate);
+  // Also scan PATH (pure-Node on Windows to avoid GBK `where.exe` decoding — #691)
+  if (isWindows) {
+    for (const candidate of findExecutablesInPathWindows('claude', getExpandedPath())) {
+      tryAdd(candidate);
     }
-  } catch {
-    // which/where failed
+  } else {
+    try {
+      const result = execFileSync('/usr/bin/which', ['-a', 'claude'], {
+        timeout: 3000,
+        stdio: 'pipe',
+        env: { ...process.env, PATH: getExpandedPath() },
+        encoding: 'utf-8',
+      });
+      for (const line of result.trim().split(/\r?\n/)) {
+        const candidate = line.trim();
+        if (candidate) tryAdd(candidate);
+      }
+    } catch {
+      // which failed
+    }
   }
 
   return results;
@@ -333,18 +442,20 @@ function _findClaudeBinaryUncached(): string | undefined {
     }
   }
 
-  // Fallback: use `where` (Windows) or `which` (Unix) with expanded PATH
+  // Fallback: scan PATH natively on Windows (avoids GBK/CP936 encoding corruption in `where.exe`
+  // when user profiles contain non-ASCII characters — #691) or use `which` on Unix.
   try {
-    const cmd = isWindows ? 'where' : '/usr/bin/which';
-    const args = isWindows ? ['claude'] : ['claude'];
-    const result = execFileSync(cmd, args, {
-      timeout: TIMEOUT_MS,
-      stdio: 'pipe',
-      env: { ...process.env, PATH: getExpandedPath() },
-      shell: isWindows,
-    });
-    // where.exe may return multiple lines; try each with --version validation
-    const lines = result.toString().trim().split(/\r?\n/);
+    let lines: string[] = [];
+    if (isWindows) {
+      lines = findExecutablesInPathWindows('claude', getExpandedPath());
+    } else {
+      const result = execFileSync('/usr/bin/which', ['claude'], {
+        timeout: TIMEOUT_MS,
+        stdio: 'pipe',
+        env: { ...process.env, PATH: getExpandedPath() },
+      });
+      lines = result.toString().trim().split(/\r?\n/);
+    }
     for (const line of lines) {
       const candidate = line.trim();
       if (!candidate) continue;
@@ -509,26 +620,14 @@ export function findGitBash(): string | null {
     }
   }
 
-  // 3. Try to locate git.exe via `where git` and derive bash.exe path
-  try {
-    const result = execFileSync('where', ['git'], {
-      timeout: 3000,
-      stdio: 'pipe',
-      shell: true,
-    });
-    const lines = result.toString().trim().split(/\r?\n/);
-    for (const line of lines) {
-      const gitExe = line.trim();
-      if (!gitExe) continue;
-      // git.exe is typically at <GitDir>\cmd\git.exe or <GitDir>\bin\git.exe
-      const gitDir = path.dirname(path.dirname(gitExe));
-      const bashPath = path.join(gitDir, 'bin', 'bash.exe');
-      if (fs.existsSync(bashPath)) {
-        return bashPath;
-      }
+  // 3. Try to locate git.exe via pure-Node PATH scan (avoids GBK `where git` — #691)
+  for (const gitExe of findExecutablesInPathWindows('git', getExpandedPath())) {
+    // git.exe is typically at <GitDir>\cmd\git.exe or <GitDir>\bin\git.exe
+    const gitDir = path.dirname(path.dirname(gitExe));
+    const bashPath = path.join(gitDir, 'bin', 'bash.exe');
+    if (fs.existsSync(bashPath)) {
+      return bashPath;
     }
-  } catch {
-    // where git failed or timed out
   }
 
   return null;

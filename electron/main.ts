@@ -9,6 +9,10 @@ import {
   buildUtilityProcessFailureEvent,
 } from '../src/lib/telemetry/utility-process-failure';
 import { resolveCodePilotDataDir } from '../src/lib/codepilot-data-dir';
+import {
+  extractClaudeInstallIdentityKeys,
+  findExecutablesInPathWindows,
+} from '../src/lib/platform';
 import { translate, type Locale } from '../src/i18n';
 
 const codePilotDataDir = resolveCodePilotDataDir();
@@ -88,6 +92,7 @@ import { externalOpenFailureCopy, openExternalSafely } from './external-navigati
 import path from 'path';
 import { execFileSync, spawn, ChildProcess } from 'child_process';
 import fs from 'fs';
+import crypto from 'crypto';
 import net from 'net';
 import os from 'os';
 import { TerminalManager } from './terminal-manager';
@@ -128,6 +133,12 @@ import {
   isHtmlThumbnailRequestAllowed,
   SerializedDeadlineQueue,
 } from './html-thumbnail-security';
+import {
+  buildMainLocalApiAuthHeaders,
+  ELECTRON_LOCAL_API_TOKEN_HEADER,
+  isAppSelfOriginUrl,
+  shouldInjectMainWindowApiToken,
+} from './local-api-token-policy';
 import {
   buildScopedPathInspectionUrl,
   type ScopedSystemPathRequest,
@@ -421,11 +432,30 @@ function killServer(): Promise<void> {
   });
 }
 
+let localApiToken: string | null = null;
+let mainSessionTokenHookInstalled = false;
+
+function createPerLaunchApiTokenFile(generation: number): { token: string; tokenFilePath: string } {
+  const token = crypto.randomBytes(32).toString('hex');
+  const runDir = path.join(app.getPath('userData'), 'run');
+  fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  const tokenFilePath = path.join(runDir, `api-token-${process.pid}-${generation}`);
+  fs.writeFileSync(tokenFilePath, token, { mode: 0o600, encoding: 'utf-8' });
+  localApiToken = token;
+  return { token, tokenFilePath };
+}
+
+function getMainLocalApiHeaders(targetUrl: string, portOverride?: number | null): Record<string, string> {
+  return buildMainLocalApiAuthHeaders(targetUrl, portOverride ?? serverPort, localApiToken);
+}
+
 async function getActiveUpdateWork(): Promise<Array<'chat' | 'bridge' | 'task'>> {
   if (!serverPort) throw new Error('activity state unavailable');
   try {
-    const response = await fetch(`http://127.0.0.1:${serverPort}/api/app/activity`, {
+    const url = `http://127.0.0.1:${serverPort}/api/app/activity`;
+    const response = await fetch(url, {
       cache: 'no-store',
+      headers: getMainLocalApiHeaders(url),
       signal: AbortSignal.timeout(2_000),
     });
     if (!response.ok) throw new Error('activity endpoint unavailable');
@@ -462,6 +492,7 @@ function initializeAutoUpdaterForWindow(): void {
     platform: process.platform,
     isTrustedSender: isTrustedUpdaterSender,
     getServerBaseUrl: () => serverPort ? `http://127.0.0.1:${serverPort}` : null,
+    getServerAuthHeaders: (url) => getMainLocalApiHeaders(url),
     getActiveWork: getActiveUpdateWork,
     isAppQuitting: () => appQuitTeardownStarted || serverLifecyclePhase === 'quitting',
   });
@@ -514,6 +545,7 @@ async function stopBridge(): Promise<void> {
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(postData),
+          ...getMainLocalApiHeaders(`http://127.0.0.1:${serverPort}/api/bridge`),
         },
       }, () => { resolve(); });
       req.on('error', () => resolve());
@@ -563,7 +595,10 @@ async function resolveScopedSystemPath(
       request,
       purpose,
     );
-    const response = await fetch(inspectUrl, { cache: 'no-store' });
+    const response = await fetch(inspectUrl, {
+      cache: 'no-store',
+      headers: getMainLocalApiHeaders(inspectUrl),
+    });
     if (!response.ok) return { error: `Path validation failed (${response.status})` };
     const inspected = validateScopedPathInspection(await response.json(), purpose);
 
@@ -774,6 +809,7 @@ async function postNotificationApi<T>(
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(body),
         'X-CodePilot-Consumer': 'electron-main',
+        ...getMainLocalApiHeaders(`http://127.0.0.1:${port}${route}`, port),
       },
     }, (res: import('http').IncomingMessage) => {
       let responseBody = '';
@@ -1040,18 +1076,13 @@ function findGitBashSync(): boolean {
   // 2. Common paths
   if (fs.existsSync('C:\\Program Files\\Git\\bin\\bash.exe')) return true;
   if (fs.existsSync('C:\\Program Files (x86)\\Git\\bin\\bash.exe')) return true;
-  // 3. Derive from `where git`
+  // 3. Derive from PATH scan (native UTF-16 fs scan avoids GBK `where.exe` corruption — #691)
   try {
-    const result = execFileSync('where', ['git'], {
-      timeout: 3000, encoding: 'utf-8', shell: true, stdio: 'pipe',
-    });
-    for (const line of result.trim().split(/\r?\n/)) {
-      const gitExe = line.trim();
-      if (!gitExe) continue;
+    for (const gitExe of findExecutablesInPathWindows('git', getExpandedShellPath())) {
       const bashPath = path.join(path.dirname(path.dirname(gitExe)), 'bin', 'bash.exe');
       if (fs.existsSync(bashPath)) return true;
     }
-  } catch { /* where git failed */ }
+  } catch { /* PATH scan failed */ }
   return false;
 }
 
@@ -1070,6 +1101,8 @@ function getExpandedShellPath(): string {
     const winExtra = [
       path.join(appData, 'npm'),
       path.join(localAppData, 'npm'),
+      path.join(localAppData, 'Volta', 'bin'),
+      path.join(home, '.volta', 'bin'),
       path.join(home, '.npm-global', 'bin'),
       path.join(home, '.local', 'bin'),
       path.join(home, '.claude', 'bin'),
@@ -1219,6 +1252,7 @@ async function waitForServer(port: number, timeout = 30000): Promise<void> {
           path: '/api/health',
           family: 4,
           timeout: 2000,
+          headers: getMainLocalApiHeaders(`http://127.0.0.1:${port}/api/health`, port),
         }, (res: {
           statusCode?: number;
           on: (event: string, listener: (chunk?: Buffer) => void) => void;
@@ -1541,45 +1575,58 @@ function startServer(port: number, recoverySafeMode = false): Electron.UtilityPr
   const home = os.homedir();
   const constructedPath = getExpandedShellPath();
   const cliMaintenanceBootstrap = getCliMaintenanceBootstrapLease();
-
-  const env = buildProxySafeEnvironment({
-    // Ensure user shell env vars override inherited values (especially API
-    // keys). On Windows loadUserShellEnv() is empty, so inherited process.env
-    // remains the explicit-proxy source of truth.
-    baseEnv: {
-      ...sanitizedProcessEnv(),
-      ...userShellEnv,
-    },
-    // Chromium's system proxy is only a fallback. The shared helper checks all
-    // upper/lower-case proxy keys before applying it, then ensures loopback
-    // traffic cannot be sent through Clash/Surge/etc.
-    fallbackProxyEnv: resolvedProxyEnv,
-    overrides: {
-      ...macosKeychainEnvironment,
-      ...providerSecretEnvironment,
-      PORT: String(port),
-      HOSTNAME: '127.0.0.1',
-      CLAUDE_GUI_DATA_DIR: codePilotDataDir,
-      HOME: home,
-      USERPROFILE: home,
-      PATH: constructedPath,
-      CODEPILOT_SERVER_GENERATION: String(generation),
-      CODEPILOT_RECOVERY_SAFE_MODE: recoverySafeMode ? '1' : '0',
-      ...(cliMaintenanceBootstrap ? {
-        CODEPILOT_CLI_MAINTENANCE_PROVIDER: cliMaintenanceBootstrap.provider,
-        CODEPILOT_CLI_MAINTENANCE_LEASE_ID: cliMaintenanceBootstrap.leaseId,
-      } : {}),
-    },
-    platform: process.platform,
-  }) as Record<string, string>;
+  const { tokenFilePath: apiTokenFilePath } = createPerLaunchApiTokenFile(generation);
 
   // Use Electron's utilityProcess to run the server in a child process
-  // without spawning a separate Dock icon on macOS.
-  const child = utilityProcess.fork(serverPath, [], {
-    env,
-    cwd: standaloneDir,
-    stdio: 'pipe',
-    serviceName: 'codepilot-server',
+  // without spawning a separate Dock icon on macOS. Wrap env construction +
+  // fork together so any failure cleans up the one-shot token file.
+  let child: Electron.UtilityProcess;
+  try {
+    const env = buildProxySafeEnvironment({
+      // Ensure user shell env vars override inherited values (especially API
+      // keys). On Windows loadUserShellEnv() is empty, so inherited process.env
+      // remains the explicit-proxy source of truth.
+      baseEnv: {
+        ...sanitizedProcessEnv(),
+        ...userShellEnv,
+      },
+      // Chromium's system proxy is only a fallback. The shared helper checks all
+      // upper/lower-case proxy keys before applying it, then ensures loopback
+      // traffic cannot be sent through Clash/Surge/etc.
+      fallbackProxyEnv: resolvedProxyEnv,
+      overrides: {
+        ...macosKeychainEnvironment,
+        ...providerSecretEnvironment,
+        PORT: String(port),
+        HOSTNAME: '127.0.0.1',
+        CLAUDE_GUI_DATA_DIR: codePilotDataDir,
+        HOME: home,
+        USERPROFILE: home,
+        PATH: constructedPath,
+        CODEPILOT_SERVER_GENERATION: String(generation),
+        CODEPILOT_RECOVERY_SAFE_MODE: recoverySafeMode ? '1' : '0',
+        CODEPILOT_REQUIRE_API_TOKEN: '1',
+        CODEPILOT_API_TOKEN_FILE: apiTokenFilePath,
+        ...(cliMaintenanceBootstrap ? {
+          CODEPILOT_CLI_MAINTENANCE_PROVIDER: cliMaintenanceBootstrap.provider,
+          CODEPILOT_CLI_MAINTENANCE_LEASE_ID: cliMaintenanceBootstrap.leaseId,
+        } : {}),
+      },
+      platform: process.platform,
+    }) as Record<string, string>;
+
+    child = utilityProcess.fork(serverPath, [], {
+      env,
+      cwd: standaloneDir,
+      stdio: 'pipe',
+      serviceName: 'codepilot-server',
+    });
+  } catch (forkErr) {
+    try { fs.unlinkSync(apiTokenFilePath); } catch { /* ignore */ }
+    throw forkErr;
+  }
+  child.once('exit', () => {
+    try { fs.unlinkSync(apiTokenFilePath); } catch { /* already unlinked by server */ }
   });
 
   const reportUtilityFailureOnce = (reason: string, exitCode?: number | null): void => {
@@ -1910,6 +1957,35 @@ function createWindow(url?: string) {
   setUpdaterWindow(mainWindow);
   setCliMaintenanceWindow(mainWindow);
   attachRendererEditingContextMenu(mainWindow);
+
+  if (!mainSessionTokenHookInstalled) {
+    mainSessionTokenHookInstalled = true;
+    const localApiUrlFilter = `http://127.0.0.1:${'*'}/api/${'*'}`;
+    mainWindow.webContents.session.webRequest.onBeforeSendHeaders(
+      { urls: [localApiUrlFilter] },
+      (details, callback) => {
+        const requestHeaders = { ...details.requestHeaders };
+        const activeWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+        if (
+          localApiToken
+          && activeWindow
+          && shouldInjectMainWindowApiToken({
+            requestUrl: details.url,
+            method: details.method,
+            serverPort,
+            mainWebContentsId: activeWindow.webContents.id,
+            requestWebContentsId: details.webContentsId,
+            mainFrameRoutingId: activeWindow.webContents.mainFrame.routingId,
+            requestFrameRoutingId: details.frame?.routingId ?? null,
+            requestFrameOrigin: details.frame?.origin ?? null,
+          })
+        ) {
+          requestHeaders[ELECTRON_LOCAL_API_TOKEN_HEADER] = localApiToken;
+        }
+        callback({ requestHeaders });
+      },
+    );
+  }
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
     const partition = typeof params.partition === 'string' ? params.partition : '';
     if (
@@ -1939,8 +2015,13 @@ function createWindow(url?: string) {
     notificationClickQueue.setReady(false);
   });
 
-  // External links: open in system default browser instead of Electron
+  // External links: open in system default browser instead of Electron,
+  // EXCEPT URLs targeting CodePilot's own local server origin (blocks #692
+  // 1-click SVG/HTML active-content handoff to system browser).
   mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+    if (isAppSelfOriginUrl(targetUrl, serverPort)) {
+      return { action: 'deny' };
+    }
     if (targetUrl.startsWith('http://') || targetUrl.startsWith('https://')) {
       openExternalInSystemBrowser(targetUrl);
       return { action: 'deny' };
@@ -1960,7 +2041,9 @@ function createWindow(url?: string) {
     if (decision === 'allow-in-app') return;
     event.preventDefault();
     if (decision === 'open-external') {
-      openExternalInSystemBrowser(targetUrl);
+      if (!isAppSelfOriginUrl(targetUrl, serverPort)) {
+        openExternalInSystemBrowser(targetUrl);
+      }
     }
   });
 
@@ -2468,6 +2551,7 @@ app.whenReady().then(async () => {
       !isTrustedMainWindowSender(event)
       || typeof targetUrl !== 'string'
       || !isSafeExternalBrowserUrl(targetUrl)
+      || isAppSelfOriginUrl(targetUrl, serverPort)
     ) {
       return false;
     }
@@ -2491,6 +2575,10 @@ app.whenReady().then(async () => {
           path.join(home, '.claude', 'bin', 'claude.cmd'),
           path.join(home, '.bun', 'bin', 'claude.exe'),
           path.join(home, '.bun', 'bin', 'claude.cmd'),
+          path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Volta', 'bin', 'claude.exe'),
+          path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Volta', 'bin', 'claude.cmd'),
+          path.join(home, '.volta', 'bin', 'claude.exe'),
+          path.join(home, '.volta', 'bin', 'claude.cmd'),
           path.join(process.env.APPDATA || '', 'npm', 'claude.cmd'),
           path.join(process.env.LOCALAPPDATA || '', 'npm', 'claude.cmd'),
         ].filter(p => p && !p.startsWith(path.sep))
@@ -2523,55 +2611,48 @@ app.whenReady().then(async () => {
 
     interface Detection { path: string; version: string | null; type: string }
     const allInstalls: Detection[] = [];
-    const seenReal = new Set<string>();
+    const seenKeys = new Set<string>();
 
-    for (const p of candidatePaths) {
+    const tryRecordInstall = (candidate: string) => {
       try {
         let realPath: string;
-        try { realPath = fs.realpathSync(p); } catch { realPath = p; }
-        if (seenReal.has(realPath)) continue;
+        try { realPath = fs.realpathSync(candidate); } catch { realPath = candidate; }
+        const identityKeys = extractClaudeInstallIdentityKeys(candidate, realPath);
+        if (identityKeys.some((k) => seenKeys.has(k))) return;
 
         const isWin = process.platform === 'win32';
-        const shell = isWin && /\.(cmd|bat)$/i.test(p);
-        const result = execFileSync(p, ['--version'], {
+        const shell = isWin && /\.(cmd|bat)$/i.test(candidate);
+        const result = execFileSync(candidate, ['--version'], {
           timeout: 5000, encoding: 'utf-8', env: execEnv, shell, stdio: 'pipe',
         });
-        seenReal.add(realPath);
-        allInstalls.push({ path: p, version: result.trim() || null, type: classifyPath(p) });
+        for (const k of identityKeys) seenKeys.add(k);
+        allInstalls.push({ path: candidate, version: result.trim() || null, type: classifyPath(candidate) });
       } catch {
-        // not at this path
+        // invalid binary at this path
       }
+    };
+
+    for (const p of candidatePaths) {
+      tryRecordInstall(p);
     }
 
-    // Also scan PATH via which/where to catch bun, custom, or other non-standard installs
+    // Also scan PATH natively on Windows (avoids GBK `where.exe` corruption — #691) or via `which -a` on Unix
     try {
       const isWinPlatform = process.platform === 'win32';
-      const cmd = isWinPlatform ? 'where' : '/usr/bin/which';
-      const args = isWinPlatform ? ['claude'] : ['-a', 'claude']; // -a = show ALL matches
-      const whichResult = execFileSync(cmd, args, {
-        timeout: 3000, encoding: 'utf-8', env: execEnv,
-        shell: isWinPlatform, stdio: 'pipe',
-      });
-      for (const line of whichResult.trim().split(/\r?\n/)) {
-        const candidate = line.trim();
-        if (!candidate) continue;
-        try {
-          let realPath: string;
-          try { realPath = fs.realpathSync(candidate); } catch { realPath = candidate; }
-          if (seenReal.has(realPath)) continue;
-
-          const shell = isWinPlatform && /\.(cmd|bat)$/i.test(candidate);
-          const result = execFileSync(candidate, ['--version'], {
-            timeout: 5000, encoding: 'utf-8', env: execEnv, shell, stdio: 'pipe',
-          });
-          seenReal.add(realPath);
-          allInstalls.push({ path: candidate, version: result.trim() || null, type: classifyPath(candidate) });
-        } catch {
-          // invalid binary at this path
-        }
+      let pathMatches: string[] = [];
+      if (isWinPlatform) {
+        pathMatches = findExecutablesInPathWindows('claude', expandedPath);
+      } else {
+        const whichResult = execFileSync('/usr/bin/which', ['-a', 'claude'], {
+          timeout: 3000, encoding: 'utf-8', env: execEnv, stdio: 'pipe',
+        });
+        pathMatches = whichResult.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      }
+      for (const candidate of pathMatches) {
+        tryRecordInstall(candidate);
       }
     } catch {
-      // which/where failed
+      // which/PATH scan failed
     }
 
     const primary = allInstalls[0];
@@ -2597,15 +2678,10 @@ app.whenReady().then(async () => {
           hasGit = true;
         }
       }
-      // 3. Derive from `where git`
+      // 3. Derive from native Windows PATH scan (avoids GBK `where.exe` corruption — #691)
       if (!hasGit) {
         try {
-          const whereResult = execFileSync('where', ['git'], {
-            timeout: 3000, encoding: 'utf-8', shell: true, stdio: 'pipe',
-          });
-          for (const line of whereResult.trim().split(/\r?\n/)) {
-            const gitExe = line.trim();
-            if (!gitExe) continue;
+          for (const gitExe of findExecutablesInPathWindows('git', expandedPath)) {
             const gitDir = path.dirname(path.dirname(gitExe));
             const bashPath = path.join(gitDir, 'bin', 'bash.exe');
             if (fs.existsSync(bashPath)) {
@@ -2614,7 +2690,7 @@ app.whenReady().then(async () => {
             }
           }
         } catch {
-          // where git failed
+          // PATH scan failed
         }
       }
     }
@@ -3169,6 +3245,18 @@ app.whenReady().then(async () => {
             });
           },
         );
+        captureSession.webRequest.onBeforeSendHeaders(
+          {
+            urls: ['<all_urls>'],
+          },
+          (details, callback) => {
+            const requestHeaders = { ...details.requestHeaders };
+            if (localApiToken && isHtmlThumbnailRequestAllowed(details.url, requestScope)) {
+              requestHeaders[ELECTRON_LOCAL_API_TOKEN_HEADER] = localApiToken;
+            }
+            callback({ requestHeaders });
+          },
+        );
 
         captureWindow = new BrowserWindow({
           show: false,
@@ -3239,6 +3327,7 @@ app.whenReady().then(async () => {
           }
           captureWindow = null;
           captureSession.webRequest.onBeforeRequest(null);
+          captureSession.webRequest.onBeforeSendHeaders(null);
           captureSession.setPermissionCheckHandler(null);
           captureSession.setPermissionRequestHandler(null);
         }
@@ -3648,6 +3737,7 @@ app.whenReady().then(async () => {
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(autoStartData),
+          ...getMainLocalApiHeaders(`http://127.0.0.1:${port}/api/bridge`, port),
         },
       }, () => {});
       autoStartReq.on('error', () => {});
@@ -3800,7 +3890,10 @@ app.on('before-quit', async (e) => {
     if (serverPort) {
       try {
         await Promise.race([
-          fetch(`http://127.0.0.1:${serverPort}/api/codex/dispose`, { method: 'POST' }),
+          fetch(`http://127.0.0.1:${serverPort}/api/codex/dispose`, {
+            method: 'POST',
+            headers: getMainLocalApiHeaders(`http://127.0.0.1:${serverPort}/api/codex/dispose`),
+          }),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 1500)),
         ]);
       } catch {

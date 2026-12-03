@@ -10,11 +10,6 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { NOTIFICATION_MCP_SYSTEM_PROMPT } from '@/lib/notification-mcp';
 
-function getBaseUrl(): string {
-  const port = process.env.PORT || '3000';
-  return `http://localhost:${port}`;
-}
-
 /**
  * Phase 5d Phase 2 slice 2d (2026-05-17) — system prompt now
  * re-exports from the canonical MCP-side source. The previous local
@@ -147,34 +142,23 @@ export function createNotificationTools(ctx: NotificationToolsContext = {}) {
             return `Session task "${name}" scheduled (${kind}, non-durable). ID: ${id}, next run: ${next_run}`;
           }
 
-          // v7 fix — POST body must carry `notify_on_complete` as 0/1,
-          // never raw boolean. The /api/tasks/schedule route now also
-          // normalizes defensively, but matching the MCP variant here
-          // keeps the wire format consistent across both AI surfaces.
-          // Maps false → 0, anything else (true/undefined) → 1.
           const notifyFlag: 0 | 1 = notify_on_complete === false ? 0 : 1;
-          const baseUrl = getBaseUrl();
-          const res = await fetch(`${baseUrl}/api/tasks/schedule`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name,
-              prompt,
-              kind,
-              schedule_type,
-              schedule_value,
-              priority,
-              notify_on_complete: notifyFlag,
-              durable,
-              // Hidden run context — model can't override; closure
-              // value wins. Empty when the tool was registered
-              // without context (legacy callers / unit tests).
-              origin_session_id: ctx.sessionId,
-              working_directory: ctx.workingDirectory,
-            }),
+          const { createScheduledTaskFromInput } = await import('@/lib/scheduled-task-service');
+          const created = createScheduledTaskFromInput({
+            name,
+            prompt,
+            kind,
+            schedule_type,
+            schedule_value,
+            priority,
+            notify_on_complete: notifyFlag,
+            // Hidden run context — model can't override; closure
+            // value wins. Empty when the tool was registered
+            // without context (legacy callers / unit tests).
+            origin_session_id: ctx.sessionId,
+            working_directory: ctx.workingDirectory,
           });
-          const data = await res.json();
-          if (!res.ok) return `Failed to create task: ${data.error || res.statusText}`;
+          if (!created.ok) return `Failed to create task: ${created.error}`;
           return `Task "${name}" created (${kind}, ${schedule_type}: ${schedule_value})`;
         } catch (err) {
           return `Failed to create task: ${err instanceof Error ? err.message : 'unknown'}`;
@@ -187,40 +171,12 @@ export function createNotificationTools(ctx: NotificationToolsContext = {}) {
       inputSchema: z.object({
         status: z.enum(['active', 'paused', 'completed', 'disabled', 'all']).optional(),
       }),
-      // Phase 5e Phase 0.5 P1 parity (2026-05-17) — pre-fix this
-      // handler only hit `/api/tasks/list` (durable tasks). The MCP
-      // authority (`notification-mcp.ts:222-`) merges session-only
-      // tasks from `getSessionTasks()` so the model sees the FULL
-      // set. Native must match — running `list_tasks` in a session
-      // that scheduled an in-memory task should show it.
-      //
-      // Phase 5e review fix P1 #3 (2026-05-18) — two bugs in the
-      // first pass:
-      //   1. Used `t.scheduleType / t.scheduleValue` (camelCase) on the
-      //      session task rows. Actual `ScheduledTask` interface
-      //      (src/types/index.ts:1683) uses `schedule_type /
-      //      schedule_value` snake_case. Result: every session row
-      //      rendered as `[one-shot: ]` (fallback default) instead of
-      //      the real schedule.
-      //   2. The `status` filter was only forwarded to the durable
-      //      `/api/tasks/list` query string; session tasks were ALWAYS
-      //      merged regardless of the user's filter. MCP authority
-      //      (notification-mcp.ts:228) filters session tasks too —
-      //      Native must match.
       execute: async ({ status }) => {
         try {
-          const baseUrl = getBaseUrl();
-          const qs = status ? `?status=${status}` : '';
-          const res = await fetch(`${baseUrl}/api/tasks/list${qs}`);
-          const data = await res.json();
-          if (!res.ok) return `Failed to list tasks: ${data.error || res.statusText}`;
-          const durable = (data.tasks || []) as Array<{
-            id?: string;
-            name: string;
-            status: string;
-            schedule_type: string;
-            schedule_value: string;
-          }>;
+          const { listVisibleScheduledTasks } = await import('@/lib/scheduled-task-service');
+          const durable = listVisibleScheduledTasks({
+            status: status && status !== 'all' ? status : undefined,
+          });
 
           // Merge session-only in-memory tasks. Apply the same status
           // filter the user requested so the merged output matches the
@@ -251,17 +207,6 @@ export function createNotificationTools(ctx: NotificationToolsContext = {}) {
       },
     }),
 
-    // Phase 5e round 8 follow-up (2026-05-18) — Native parity for the
-    // `assistant_buddy` capability. Previously this lived only in the
-    // MCP authority (notification-mcp.ts:287); the catalog drift fix
-    // in round 4 marked `assistant_buddy.exposure.native` as
-    // `unsupported`. Round 8 user direction: "我们自家 Runtime 是基础
-    // 盘 — CodePilot 不能停在 7/8". This Native handler mirrors the
-    // MCP version verbatim (same HTTP endpoint, same response shape,
-    // same lazy `@/lib/buddy` import) so both runtimes share the
-    // SAME contract — adding a stat / changing a label only needs to
-    // happen in one canonical place going forward (next refactor
-    // slice can extract this body to a shared helper).
     codepilot_hatch_buddy: tool({
       description:
         'Hatch a new buddy companion for the user, or update the buddy name. Call this when the user wants to adopt/hatch their buddy or give it a name.',
@@ -270,14 +215,9 @@ export function createNotificationTools(ctx: NotificationToolsContext = {}) {
       }),
       execute: async ({ buddyName }) => {
         try {
-          const res = await fetch(`${getBaseUrl()}/api/workspace/hatch-buddy`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ buddyName: buddyName || '' }),
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = await res.json();
-          if (!data.buddy) throw new Error('No buddy data');
+          const { hatchWorkspaceBuddy } = await import('@/lib/buddy-hatch-service');
+          const data = hatchWorkspaceBuddy(buddyName || '');
+          if (!data.ok) throw new Error(data.error);
 
           const b = data.buddy;
           const { SPECIES_LABEL, RARITY_DISPLAY, STAT_LABEL, SPECIES_IMAGE_URL, getBuddyTitle } =
@@ -314,13 +254,6 @@ export function createNotificationTools(ctx: NotificationToolsContext = {}) {
       inputSchema: z.object({
         task_id: z.string().describe('Task ID to cancel'),
       }),
-      // Phase 5e Phase 0.5 P1 parity (2026-05-17) — pre-fix this
-      // handler only DELETE'd `/api/tasks/:id` (durable). The MCP
-      // authority (`notification-mcp.ts:264-`) tries
-      // `removeSessionTask(task_id)` FIRST, then falls back to the
-      // durable DELETE. Native must match — session-only IDs aren't
-      // in the durable DB and the previous shape returned a 404 for
-      // them.
       execute: async ({ task_id }) => {
         // 1. Try session-only tasks first.
         try {
@@ -334,13 +267,11 @@ export function createNotificationTools(ctx: NotificationToolsContext = {}) {
           // task-scheduler unavailable — fall through to durable DELETE
         }
 
-        // 2. Fall back to durable DELETE.
+        // 2. Fall back to durable deletion directly in-process.
         try {
-          const baseUrl = getBaseUrl();
-          const res = await fetch(`${baseUrl}/api/tasks/${task_id}`, { method: 'DELETE' });
-          if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            return `Failed to cancel task: ${(data as { error?: string }).error || res.statusText}`;
+          const { deleteScheduledOrRegularTask } = await import('@/lib/scheduled-task-service');
+          if (!deleteScheduledOrRegularTask(task_id)) {
+            return `Failed to cancel task: Task not found`;
           }
           return `Task ${task_id} cancelled.`;
         } catch (err) {

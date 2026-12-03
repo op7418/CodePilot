@@ -19,6 +19,11 @@ import {
   DEFAULT_ANTIGRAVITY_MODELS_TIMEOUT_MS,
 } from '@/lib/antigravity/models';
 import { isServerRecoverySafeMode } from '@/lib/server-recovery-safe-mode';
+import {
+  applyVerifiedEnvSdkModelEffort,
+  resolveVerifiedGlm5AnthropicEffort,
+} from '@/lib/model-option-support';
+import { readClaudeSettingsCredentials } from '@/lib/claude-settings';
 
 // Default Claude model options (for the built-in 'env' provider).
 // Capability metadata ensures `xhigh` appears in the effort dropdown even
@@ -71,7 +76,10 @@ interface DbModelEntry extends ModelEntry {
  * the final API boundary so virtual groups added after the DB-provider loop
  * (notably `codex_account`) cannot silently miss the selector contract.
  */
-export function normalizeModelCapabilitySurface(model: ModelEntry): ModelEntry {
+export function normalizeModelCapabilitySurface(
+  model: ModelEntry,
+  opts?: { protocol?: string; presetKey?: string; baseUrl?: string },
+): ModelEntry {
   const caps = model.capabilities ?? {};
   const {
     supportsEffort: directSupportsEffort,
@@ -81,23 +89,34 @@ export function normalizeModelCapabilitySurface(model: ModelEntry): ModelEntry {
     contextWindow: directContextWindow,
     ...base
   } = model;
-  const supportsEffort = typeof directSupportsEffort === 'boolean'
+  let supportsEffort = typeof directSupportsEffort === 'boolean'
     ? directSupportsEffort
     : typeof caps.supportsEffort === 'boolean'
       ? caps.supportsEffort
       : undefined;
-  const supportedEffortLevels = Array.isArray(directEffortLevels)
+  let supportedEffortLevels = Array.isArray(directEffortLevels)
     && directEffortLevels.every((level): level is string => typeof level === 'string')
     ? directEffortLevels
     : Array.isArray(caps.supportedEffortLevels)
         && caps.supportedEffortLevels.every((level): level is string => typeof level === 'string')
       ? caps.supportedEffortLevels
       : undefined;
-  const effortNoteKey = typeof directEffortNoteKey === 'string'
+  let effortNoteKey = typeof directEffortNoteKey === 'string'
     ? directEffortNoteKey
     : typeof caps.effortNoteKey === 'string'
       ? caps.effortNoteKey
       : undefined;
+  if (opts?.protocol === 'anthropic' && supportsEffort === undefined) {
+    const verifiedGlm = resolveVerifiedGlm5AnthropicEffort(
+      [model.value, model.upstreamModelId],
+      { presetKey: opts.presetKey, baseUrl: opts.baseUrl },
+    );
+    if (verifiedGlm) {
+      supportsEffort = verifiedGlm.supportsEffort;
+      supportedEffortLevels = supportedEffortLevels ?? verifiedGlm.supportedEffortLevels;
+      effortNoteKey = effortNoteKey ?? verifiedGlm.effortNoteKey;
+    }
+  }
   const supportsAdaptiveThinking = typeof directAdaptiveThinking === 'boolean'
     ? directAdaptiveThinking
     : typeof caps.supportsAdaptiveThinking === 'boolean'
@@ -264,6 +283,14 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    // Effective Anthropic base URL for the `env` group (matches runtime precedence:
+    // app setting → process.env → ~/.claude/settings.json managed by cc-switch).
+    const envEffectiveBaseUrl =
+      getSetting('anthropic_base_url')
+      || process.env.ANTHROPIC_BASE_URL
+      || readClaudeSettingsCredentials()?.baseUrl
+      || undefined;
+
     // If SDK has discovered models, add its runtime-only convenience entries
     // without deleting CodePilot's explicit canonical routes. The SDK list is
     // intentionally incomplete (for example it may omit `opus-5` after a
@@ -280,12 +307,20 @@ export async function GET(request: NextRequest) {
             // sanitizer checks agree with the env provider's resolver.
             const upstream = ENV_ALIAS_TO_UPSTREAM[m.value];
             const cw = getContextWindow(m.value, { upstream });
+            // #640 — Fill verified Zhipu GLM-5.x effort ONLY when the SDK omitted
+            // supportsEffort (undefined) AND the effective env endpoint is Zhipu.
+            // Never override an explicit supportsEffort: false or non-Zhipu gateway.
+            const effortFields = applyVerifiedEnvSdkModelEffort(m, {
+              upstreamModelId: upstream,
+              envBaseUrl: envEffectiveBaseUrl,
+            });
             return {
               value: m.value,
               label: m.displayName,
               description: m.description,
-              supportsEffort: m.supportsEffort,
-              supportedEffortLevels: m.supportedEffortLevels,
+              supportsEffort: effortFields.supportsEffort,
+              supportedEffortLevels: effortFields.supportedEffortLevels,
+              ...(effortFields.effortNoteKey ? { effortNoteKey: effortFields.effortNoteKey } : {}),
               supportsAdaptiveThinking: m.supportsAdaptiveThinking,
               ...(upstream ? { upstreamModelId: upstream } : {}),
               ...(cw != null ? { contextWindow: cw } : {}),
@@ -619,9 +654,16 @@ export async function GET(request: NextRequest) {
       // header). Strip codex_runtime here so the picker can render
       // the row disabled with a clear reason.
       const isEnvProvider = g.provider_id === 'env';
+      const groupBaseUrl = isEnvProvider
+        ? envEffectiveBaseUrl
+        : providers.find(p => p.id === g.provider_id)?.base_url;
       const annotatedModels = g.models
         .map(m => {
-          const normalized = normalizeModelCapabilitySurface(m);
+          const normalized = normalizeModelCapabilitySurface(m, {
+            protocol: g.protocol,
+            presetKey: g.preset_key,
+            baseUrl: groupBaseUrl,
+          });
           const cap = getModelCompat({
             reasonLocale,
             providerBaseUrl: providers.find(p => p.id === g.provider_id)?.base_url,

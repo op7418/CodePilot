@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { validatePrivilegedLocalMutation } from '@/lib/local-request-guard';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -11,6 +12,10 @@ export const dynamic = 'force-dynamic';
  * (syncMcpConnections runs at agent-loop start).
  */
 export async function POST(request: NextRequest) {
+  const guardError = validatePrivilegedLocalMutation(request);
+  if (guardError) {
+    return NextResponse.json({ error: guardError.error }, { status: guardError.status });
+  }
   try {
     const { serverName, enabled } = await request.json();
 

@@ -5,22 +5,19 @@ import {
   revokeMemoryRecord, saveMemoryRecordCandidate,
 } from '@/lib/memory-records';
 import { getMemoryJobStatus, resumeMemoryJobs } from '@/lib/memory-lifecycle';
+import { validateLocalRouteRequest } from '@/lib/local-request-guard';
 
 function enhancementStatus(workspace: string) {
   try { return getMemoryJobStatus(workspace); } catch { return { error: 'unavailable' }; }
 }
 
 function requestAllowed(request: Request, mutation: boolean): boolean {
-  try {
-    const url = new URL(request.url);
-    const target = new URL(`${url.protocol}//${request.headers.get('host') || url.host}`);
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) return false;
-    const origin = request.headers.get('origin');
-    if ((mutation && !origin) || (origin && new URL(origin).origin !== target.origin)) return false;
-    const site = request.headers.get('sec-fetch-site');
-    if (site && site !== 'same-origin' && site !== 'none') return false;
-    return !mutation || request.headers.get('content-type')?.split(';')[0].trim() === 'application/json';
-  } catch { return false; }
+  return validateLocalRouteRequest(request, {
+    requireJson: mutation,
+    requireOrigin: mutation,
+    allowFetchSiteNone: true,
+    enforceAppToken: true,
+  }).ok;
 }
 
 function failure(error: unknown) {

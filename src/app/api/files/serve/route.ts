@@ -3,6 +3,8 @@ import fs from 'fs/promises';
 import { createReadStream } from 'fs';
 import path from 'path';
 import { getSession } from '@/lib/db';
+import { assertRealPathInBase, FileIOError } from '@/lib/files';
+import { buildSafeFileResponseHeaders } from '@/lib/safe-file-response';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -61,25 +63,21 @@ export async function GET(request: NextRequest) {
   // Resolve file path relative to session working directory
   const resolved = path.resolve(resolvedBase, filePath);
 
-  // Security: ensure the resolved path is strictly within the session's working directory
-  if (!resolved.startsWith(resolvedBase + path.sep)) {
-    return new Response(JSON.stringify({ error: 'Access denied: path outside working directory' }), {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-
+  // Security: symlink-aware realpath containment within the session's working directory
+  let realTarget: string | null;
   try {
-    await fs.access(resolved);
-  } catch {
-    return new Response(JSON.stringify({ error: 'File not found' }), {
-      status: 404,
+    realTarget = await assertRealPathInBase(resolved, resolvedBase);
+  } catch (err) {
+    const notFound = err instanceof FileIOError && err.code === 'not_found';
+    return new Response(JSON.stringify({ error: notFound ? 'File not found' : 'Access denied: path outside working directory' }), {
+      status: notFound ? 404 : 403,
       headers: { 'Content-Type': 'application/json' },
     });
   }
+  const safePath = realTarget ?? resolved;
 
-  const stat = await fs.stat(resolved);
-  const ext = path.extname(resolved).toLowerCase();
+  const stat = await fs.stat(safePath);
+  const ext = path.extname(safePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
   // For large files, stream the response instead of buffering into memory.
@@ -87,7 +85,7 @@ export async function GET(request: NextRequest) {
   const MAX_BUFFERED_SIZE = 10 * 1024 * 1024;
 
   if (stat.size > MAX_BUFFERED_SIZE) {
-    const nodeStream = createReadStream(resolved);
+    const nodeStream = createReadStream(safePath);
     const webStream = new ReadableStream({
       start(controller) {
         nodeStream.on('data', (chunk: Buffer | string) => {
@@ -102,20 +100,18 @@ export async function GET(request: NextRequest) {
     });
 
     return new Response(webStream, {
-      headers: {
-        'Content-Type': contentType,
+      headers: buildSafeFileResponseHeaders(safePath, contentType, {
         'Content-Length': String(stat.size),
         'Cache-Control': 'private, max-age=60',
-      },
+      }),
     });
   }
 
-  const buffer = await fs.readFile(resolved);
+  const buffer = await fs.readFile(safePath);
 
   return new Response(buffer, {
-    headers: {
-      'Content-Type': contentType,
+    headers: buildSafeFileResponseHeaders(safePath, contentType, {
       'Cache-Control': 'private, max-age=60',
-    },
+    }),
   });
 }

@@ -338,7 +338,7 @@ describe('Tool execute() — side-channel event emission', () => {
       assert.equal(events[1].type, 'tool_completed');
       if (events[1].type !== 'tool_completed') return;
       assert.ok(events[1].error, 'tool_completed.error must be set on failure');
-      assert.match(events[1].error!, /task not found|HTTP 404/);
+      assert.match(events[1].error!, /task not found|HTTP 404/i);
     } finally {
       globalThis.fetch = origFetch;
     }

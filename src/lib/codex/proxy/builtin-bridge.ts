@@ -1193,32 +1193,23 @@ function buildScheduleTaskTool(opts: BuiltinBridgeOpts) {
           };
         }
 
-        const baseUrl = `http://127.0.0.1:${process.env.PORT || '3000'}`;
-        const res = await fetch(`${baseUrl}/api/tasks/schedule`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: input.name,
-            prompt: input.prompt,
-            kind: input.kind,
-            schedule_type: input.schedule_type,
-            schedule_value: input.schedule_value,
-            priority: input.priority,
-            notify_on_complete: input.notify_on_complete === false ? 0 : 1,
-            origin_session_id: opts.sessionId,
-            working_directory: opts.workspacePath,
-            // The model can't override these — they come from the
-            // bridge closure, matching the SDK MCP version's hidden-
-            // context contract.
-          }),
+        const { createScheduledTaskFromInput } = await import('@/lib/scheduled-task-service');
+        const created = createScheduledTaskFromInput({
+          name: input.name,
+          prompt: input.prompt,
+          kind: input.kind,
+          schedule_type: input.schedule_type,
+          schedule_value: input.schedule_value,
+          priority: input.priority,
+          notify_on_complete: input.notify_on_complete === false ? 0 : 1,
+          origin_session_id: opts.sessionId,
+          working_directory: opts.workspacePath,
         });
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.error || `HTTP ${res.status}`);
+        if (!created.ok) {
+          throw new Error(created.error);
         }
-        const data = await res.json();
         return {
-          text: `Task "${input.name}" scheduled (${input.kind}). ID: ${data.task.id}, next run: ${data.task.next_run}`,
+          text: `Task "${input.name}" scheduled (${input.kind}). ID: ${created.task.id}, next run: ${created.task.next_run}`,
         };
       });
     },
@@ -1242,27 +1233,25 @@ function buildListTasksTool(opts: BuiltinBridgeOpts) {
     execute: async (rawInput: unknown) => {
       const input = rawInput as ListTasksInput;
       return runWithEvents(opts, 'codepilot_list_tasks', input, async () => {
-        const baseUrl = `http://127.0.0.1:${process.env.PORT || '3000'}`;
-        const url = input.status && input.status !== 'all'
-          ? `${baseUrl}/api/tasks/list?status=${input.status}`
-          : `${baseUrl}/api/tasks/list`;
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const { listVisibleScheduledTasks } = await import('@/lib/scheduled-task-service');
+        const durableRows = listVisibleScheduledTasks({
+          status: input.status && input.status !== 'all' ? input.status : undefined,
+        });
         type TaskRow = {
           id: string; name: string; schedule_type: string; schedule_value: string;
           status: string; next_run: string; last_status?: string; durable?: boolean;
         };
-        const tasks: TaskRow[] = ((data.tasks ?? []) as Omit<TaskRow, 'durable'>[]).map((t) => ({
-          ...t,
+        const tasks: TaskRow[] = durableRows.map((t) => ({
+          id: t.id,
+          name: t.name,
+          schedule_type: t.schedule_type,
+          schedule_value: t.schedule_value,
+          status: t.status,
+          next_run: t.next_run,
+          last_status: t.last_status ?? undefined,
           durable: true,
         }));
 
-        // P1 fix (smoke round, 2026-05-16) — also merge session-only
-        // tasks from the in-process map. Mirror notification-mcp.ts
-        // lines 224-240. Without this merge, a user who scheduled a
-        // non-durable task earlier in the same chat couldn't see it
-        // here even though it was very much alive.
         try {
           const { getSessionTasks } = await import('@/lib/task-scheduler');
           for (const [, task] of getSessionTasks()) {
@@ -1312,12 +1301,6 @@ function buildCancelTaskTool(opts: BuiltinBridgeOpts) {
     execute: async (rawInput: unknown) => {
       const input = rawInput as CancelTaskInput;
       return runWithEvents(opts, 'codepilot_cancel_task', input, async () => {
-        // P1 fix (smoke round, 2026-05-16) — try the session-only
-        // map first, fall through to durable DELETE if not found.
-        // Mirror notification-mcp.ts lines 263-281. Pre-fix the
-        // bridge only hit /api/tasks/:id, which returns 404 for
-        // any in-memory session task and surfaced as a tool error
-        // even though the task was very much cancellable.
         try {
           const { getSessionTasks, removeSessionTask } = await import('@/lib/task-scheduler');
           const sessionTasks = getSessionTasks();
@@ -1329,11 +1312,9 @@ function buildCancelTaskTool(opts: BuiltinBridgeOpts) {
           // Scheduler module not loaded → fall through to durable.
         }
 
-        const baseUrl = `http://127.0.0.1:${process.env.PORT || '3000'}`;
-        const res = await fetch(`${baseUrl}/api/tasks/${input.task_id}`, { method: 'DELETE' });
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.error || `HTTP ${res.status}`);
+        const { deleteScheduledOrRegularTask } = await import('@/lib/scheduled-task-service');
+        if (!deleteScheduledOrRegularTask(input.task_id)) {
+          throw new Error('Task not found');
         }
         return { text: `Task ${input.task_id} cancelled.` };
       });

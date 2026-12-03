@@ -20,6 +20,7 @@ import { findGitBash, getExpandedPath } from './platform';
 import { toClaudeCodeEnv, type ResolvedProvider } from './provider-resolver';
 import { createShadowClaudeHome, type ShadowHome } from './claude-home-shadow';
 import { applyMacosKeychainGuard } from './macos-keychain-guard';
+import { stripLocalApiTokenEnv } from './local-api-token';
 
 export interface SdkSubprocessSetup {
   /** Env to pass to the SDK's `env` Option (already sanitized for spawn). */
@@ -55,6 +56,7 @@ export function prepareSdkSubprocessEnv(resolved: ResolvedProvider): SdkSubproce
     throw new Error('provider_credentials_unavailable');
   }
   const sdkEnv: Record<string, string> = { ...process.env as Record<string, string> };
+  stripLocalApiTokenEnv(sdkEnv);
 
   // Provider-group ownership: only build a shadow when an explicit DB
   // provider is selected. Env-mode (resolved.provider === undefined) is the

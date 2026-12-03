@@ -63,6 +63,8 @@
 | 40 | CLI maintenance 与 app updater install 必须竞争同一个 Main-owned lifecycle latch；latch 对同 owner 也不可重入，CLI duplicate guard + starting 占位 + acquire 必须在首个 await 前同步完成。utility recovery fork 前注入 active provider+opaque lease id，正常 Renderer/后台任务恢复前完成 lease reconcile。普通 quit 在 CLI update active 时必须等待或走取消→进程树清理→post-verify；详见 `CliMaintenance.md` / `Updater.md` UP-06 | `cli-maintenance.ts` + `install-lifecycle-coordinator.ts` + Main quit/recovery |
 | 41 | 本地恢复页不得依赖 Next utility 提供的任何资源；文案在 Main 内本地化，页面自带 `default-src 'none'` 的限制性 CSP | `server-recovery-page.ts` |
 | 42 | HTML 缩略图捕获必须串行排队，每次带硬超时；超时后释放该次捕获并让队列继续，单个卡住的页面不能阻塞后续缩略图 | `html-thumbnail-security.ts` `SerializedDeadlineQueue` |
+| 43 | packaged Electron 每次启动生成 32 字节随机 API Token，写入 `0600` 一次性临时文件并通过 `CODEPILOT_API_TOKEN_FILE` 交给 Next utility，`instrumentation.ts` 读入 `globalThis` 后立刻 `unlink` 并删除该 env；`CODEPILOT_REQUIRE_API_TOKEN=1` 保留在 env 保证 fail-closed。Token 绝不进子进程 env。主窗口 `webRequest.onBeforeSendHeaders` 只在规则 A（主 frame 同源发 `/api/*`）与规则 B（主窗口任意 frame 对 `/api/files/html-preview/*` 的 GET/HEAD 请求）注入 `X-CodePilot-App-Token`；HTML 缩略图 session 仅对匹配 preview scope 注头；`setWindowOpenHandler`、`will-navigate` 与 `browser:open-external` 严禁将指向自身 loopback 源的 URL 交给系统浏览器打开 | `electron/local-api-token-policy.ts` + `electron/main.ts` + `src/proxy.ts` + `src/lib/local-api-token.ts` |
+| 44 | 5 条本地文件/上传服务路由（`/api/uploads`、`/api/files/raw`、`/api/files/serve`、`/api/media/serve`、`/api/files/html-preview/*`）强制安全响应头（主动执行型文件 `Content-Disposition: attachment` + `sandbox` CSP + `X-Content-Type-Options: nosniff`）与 `assertRealPathInBase`；`/api/files/html-preview/*` 不豁免 Token 且拒绝 `Sec-Fetch-Dest: empty` | `src/lib/safe-file-response.ts` + 5 file routes |
 
 ## 改动检查表
 
@@ -141,6 +143,7 @@
 | utility supervisor、offline page、safe mode、descendant identity、poll/reload 顺序 | `electron-server-recovery.test.ts` + `scripts/smoke-packaged-server-recovery.mjs` |
 | 数据库启动前 retry、marker 快速失败、fresh-start conflict 与 migration/runtime 脱敏诊断 | `electron-server-recovery.test.ts` + `database-integrity-recovery.test.ts` |
 | CLI maintenance 窄 IPC、utility recovery bootstrap、进程树 finalizer、app updater/quit latch | `cli-maintenance-contract.test.ts` + `cli-maintenance-runner.test.ts` + `cli-maintenance-security.test.ts` |
+| per-launch API Token 门禁、Electron 规则 A/B 注头、同源外链阻断、5 条文件路由安全响应头 | `local-api-token-guard.test.ts` + `file-routes-and-custom-api-security.test.ts` |
 
 ## 设计决策日志
 

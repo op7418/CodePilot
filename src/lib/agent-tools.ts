@@ -60,7 +60,13 @@ export const PERMISSION_SAFE_TOOLS: ReadonlySet<string> = (() => {
 import { createBuiltinTools } from './tools';
 import { buildMcpToolSet } from './mcp-tool-adapter';
 import { getBuiltinTools } from './builtin-tools';
-import { checkPermission, type PermissionMode } from './permission-checker';
+import {
+  checkPermission,
+  checkWorkspaceBoundary,
+  WORKSPACE_BOUNDED_TOOLS,
+  type PermissionMode,
+} from './permission-checker';
+import { isHumanOnlyTool } from './permission/profile';
 import { registerPendingPermission, buildPermissionResolvedEvent } from './permission-registry';
 import { emit as emitEvent } from './runtime/event-bus';
 import { createPermissionRequest, recordSubagentRunEvent } from './db';
@@ -94,11 +100,15 @@ export interface AssembleToolsOptions {
   permissionContext?: {
     sessionId: string;
     permissionMode: PermissionMode;
+    /** Explicit session working directory for workspace-boundary enforcement.
+     * Never defaulted from process.cwd() — omitted means fail-closed `ask`. */
+    workingDirectory?: string;
     /** Callback to emit SSE events (for permission_request) */
     emitSSE: (event: { type: string; data: string }) => void;
     abortSignal?: AbortSignal;
     /** Optional child-run attribution while persisting against the parent chat session. */
     agentRunId?: string;
+    agentName?: string;
     childSessionId?: string;
   };
 }
@@ -151,7 +161,23 @@ export function assembleTools(options: AssembleToolsOptions = {}): AssembleTools
     const safeBuiltin = Object.fromEntries(
       Object.entries(builtinTools).filter(([name]) => PERMISSION_SAFE_TOOLS.has(name)),
     );
-    return { tools: { ...safeBuiltin, ...safeMcpTools }, systemPrompts };
+    const planTools = { ...safeBuiltin, ...safeMcpTools };
+    // Even in read-only plan mode, Read/Glob/Grep must enforce the workspace
+    // boundary (#694): use permissionContext when present, or fail-closed deny
+    // out-of-workspace reads when no approval channel exists.
+    if (options.permissionContext) {
+      return {
+        tools: wrapWithPermissions(planTools, {
+          ...options.permissionContext,
+          permissionMode: 'explore',
+        }),
+        systemPrompts,
+      };
+    }
+    return {
+      tools: wrapWorkspaceBoundaryDenyOnly(planTools, options.workingDirectory),
+      systemPrompts,
+    };
   }
 
   // Built-in MCP-equivalent tools (notification, memory, dashboard, etc.)
@@ -195,6 +221,44 @@ function getSessionRules(sessionId: string): Array<{ permission: string; pattern
 // (src/lib/experimental/mcp-sdk-adapter-poc.ts) so the experimental path
 // reuses the EXACT production permission wrapper instead of a replica.
 // Export-only change: no behavior difference on the default path.
+/**
+ * Wrap Read/Glob/Grep with a fail-closed workspace boundary when no interactive
+ * approval channel is available (e.g. unwrapped plan mode or explicit read-only
+ * subagent fallback). Out-of-workspace accesses return an error string without
+ * executing the underlying tool (#694).
+ */
+export function wrapWorkspaceBoundaryDenyOnly(
+  tools: ToolSet,
+  workingDirectory?: string,
+): ToolSet {
+  const wrapped: ToolSet = {};
+  for (const [name, t] of Object.entries(tools)) {
+    if (!WORKSPACE_BOUNDED_TOOLS.has(name)) {
+      wrapped[name] = t;
+      continue;
+    }
+    const original = t as { description?: string; inputSchema?: unknown; execute?: (...args: unknown[]) => unknown };
+    wrapped[name] = tool({
+      description: original.description || name,
+      inputSchema: (original.inputSchema || z.object({})) as z.ZodType,
+      execute: async (input: unknown, execOptions: unknown) => {
+        const boundaryHit = checkWorkspaceBoundary(name, input, {
+          workingDirectory,
+          mode: 'explore',
+        });
+        if (boundaryHit) {
+          return `Permission denied: ${boundaryHit.reason || 'Path is outside the workspace.'}`;
+        }
+        if (original.execute) {
+          return await original.execute(input, execOptions);
+        }
+        return '(tool has no execute function)';
+      },
+    });
+  }
+  return wrapped;
+}
+
 export function wrapWithPermissions(
   tools: ToolSet,
   ctx: NonNullable<AssembleToolsOptions['permissionContext']>,
@@ -202,34 +266,14 @@ export function wrapWithPermissions(
   const wrapped: ToolSet = {};
 
   for (const [name, t] of Object.entries(tools)) {
-    // Skip permission checks for tools known to be safe / read-only.
-    //
-    // Phase 5e Phase 0.5 review fix (P0 止血, 2026-05-17) — pre-fix the
-    // allowlist used `name.startsWith('codepilot_')` to wave through
-    // every CodePilot built-in tool as "trusted internal". That was
-    // wrong: `codepilot_cli_tools_install / update / remove` shell out
-    // to npm / brew / pip; `codepilot_notify` fires system-level toasts
-    // / Electron notifications / Telegram bridges; `codepilot_dashboard_pin /
-    // update / remove` mutate the user's pinned widgets; `codepilot_schedule_task`
-    // writes durable DB rows that fire later cross-session. The model
-    // could call any of these silently under Native Runtime with no
-    // permission gate, which conflicted with the user's mental model
-    // (ClaudeCode-style "shell touches require approval").
-    //
-    // The new allowlist is EXPLICIT and READ-ONLY. Every entry below
-    // must be a tool that:
-    //   - reads filesystem / DB / network state (no writes)
-    //   - returns the data inline (no side effects on user surfaces)
-    //   - does NOT execute shell commands or install/uninstall software
-    //
-    // Anything not on this list — including future codepilot_* tools —
-    // falls through to the permission wrapper below. fail-safe default.
-    //
-    // The matching regression test in
-    // `src/__tests__/unit/agent-tools-permission-allowlist.test.ts`
-    // pins this exact list + forbids `name.startsWith('codepilot_')`
-    // from re-appearing.
-    if (PERMISSION_SAFE_TOOLS.has(name)) {
+    const isWorkspaceBounded = WORKSPACE_BOUNDED_TOOLS.has(name);
+
+    // Safe read-only tools that are NOT filesystem/search tools (e.g. Skill,
+    // memory read, widget guidelines) still skip the permission wrapper.
+    // Read / Glob / Grep stay in PERMISSION_SAFE_TOOLS for catalog/contract
+    // parity, but MUST run through the workspace-boundary hard check below
+    // BEFORE short-circuiting (#694).
+    if (PERMISSION_SAFE_TOOLS.has(name) && !isWorkspaceBounded) {
       wrapped[name] = t;
       continue;
     }
@@ -241,7 +285,17 @@ export function wrapWithPermissions(
       inputSchema: (original.inputSchema || z.object({})) as z.ZodType,
       execute: async (input: unknown, execOptions: unknown) => {
         emitEvent('tool:pre-use', { sessionId: ctx.sessionId, toolName: name, input });
-        const result = checkPermission(name, input, ctx.permissionMode, getSessionRules(ctx.sessionId));
+
+        // For safe_read workspace-bounded tools (Read/Glob/Grep), run the
+        // workspace-boundary hard check first; if in-workspace, allow directly.
+        const result = PERMISSION_SAFE_TOOLS.has(name)
+          ? (checkWorkspaceBoundary(name, input, {
+              workingDirectory: ctx.workingDirectory,
+              mode: ctx.permissionMode,
+            }) ?? { action: 'allow' as const })
+          : checkPermission(name, input, ctx.permissionMode, getSessionRules(ctx.sessionId), {
+              workingDirectory: ctx.workingDirectory,
+            });
 
         if (result.action === 'deny') {
           return `Permission denied: ${result.reason || 'Tool not allowed in current mode'}`;
@@ -251,6 +305,11 @@ export function wrapWithPermissions(
           // Emit permission_request SSE and wait for user response
           const permId = crypto.randomBytes(8).toString('hex');
           const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+          const isNormalInteractiveMode =
+            ctx.permissionMode === 'normal'
+            || (ctx.permissionMode as string) === 'acceptEdits'
+            || (ctx.permissionMode as string) === 'default';
+          const allowSessionEligible = !result.hardCheck && isNormalInteractiveMode && !isHumanOnlyTool(name);
 
           // Persist to DB
           try {
@@ -265,8 +324,8 @@ export function wrapWithPermissions(
 
           emitEvent('permission:request', { sessionId: ctx.sessionId, toolName: name, permissionId: permId });
 
-          // Emit SSE. approvalToken: HMAC over (id, expiresAt) — the route
-          // rejects approvals that don't echo it (Phase 4 ② hardening).
+          // Emit SSE. Hard-check hits omit `suggestions` so the UI does not
+          // offer "Allow for session" (#694).
           ctx.emitSSE({
             type: 'permission_request',
             data: JSON.stringify({
@@ -275,7 +334,11 @@ export function wrapWithPermissions(
               toolInput: input,
               description: result.reason,
               approvalToken: issueApprovalToken(permId, expiresAt),
+              ...(allowSessionEligible
+                ? { suggestions: [{ type: 'addRules', toolName: name }] }
+                : {}),
               ...(ctx.agentRunId ? { agentRunId: ctx.agentRunId } : {}),
+              ...(ctx.agentName ? { agentName: ctx.agentName } : {}),
               ...(ctx.childSessionId ? { childSessionId: ctx.childSessionId } : {}),
             }),
           });
@@ -328,8 +391,12 @@ export function wrapWithPermissions(
             input = permResult.updatedInput;
           }
 
-          // Save session-level approval for future calls (allow_session)
-          if (permResult.updatedPermissions && Array.isArray(permResult.updatedPermissions)) {
+          // Save session-level approval ONLY for non-hard-check normal prompts.
+          if (
+            allowSessionEligible
+            && permResult.updatedPermissions
+            && Array.isArray(permResult.updatedPermissions)
+          ) {
             const existing = sessionApprovals.get(ctx.sessionId) || [];
             existing.push({ toolName: name, pattern: '*' });
             sessionApprovals.set(ctx.sessionId, existing);

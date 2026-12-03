@@ -59,6 +59,8 @@ import {
   computePendingContextSubTotals,
   type PendingContextSubTotals,
   composeSubmitPayload,
+  buildRestoredQueueDraft,
+  type RestorableQueuedMessage,
 } from '@/lib/message-input-logic';
 import { QuickActions } from './QuickActions';
 
@@ -335,6 +337,29 @@ export function MessageInput({
     window.addEventListener('codepilot:add-to-chat', handle);
     return () => window.removeEventListener('codepilot:add-to-chat', handle);
   }, [setInputValue]);
+
+  // #665 — When the user clicks Stop while messages are queued, ChatView clears
+  // the queue (so Stop never auto-sends) and dispatches this event so the queued
+  // text and directory references are restored into the composer draft.
+  useEffect(() => {
+    function handleRestoreQueued(event: Event) {
+      const detail = (event as CustomEvent<{
+        sessionId?: string;
+        queued?: RestorableQueuedMessage[];
+      }>).detail;
+      if (!detail || !Array.isArray(detail.queued) || detail.queued.length === 0) return;
+      if (detail.sessionId && sessionId && detail.sessionId !== sessionId) return;
+      const queued = detail.queued;
+      setInputValue((prev) => buildRestoredQueueDraft(prev, queued).text);
+      const { directoryRefs: restoredDirs } = buildRestoredQueueDraft('', queued);
+      if (restoredDirs.length > 0) {
+        setDirectoryRefs((prev) => Array.from(new Set([...prev, ...restoredDirs])));
+      }
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+    window.addEventListener('codepilot:restore-queued-draft', handleRestoreQueued);
+    return () => window.removeEventListener('codepilot:restore-queued-draft', handleRestoreQueued);
+  }, [sessionId, setInputValue]);
 
   const mentions = useMemo(() => {
     // Render chips only for explicitly inserted/known mentions.
@@ -1265,7 +1290,7 @@ export function MessageInput({
             onDirectoriesDropped={handleDirectoriesDropped}
             className="[&_[data-slot=input-group]]:shadow-[var(--shadow-diffuse)]"
           >
-            <FileTreeAttachmentBridge />
+            <FileTreeAttachmentBridge sessionId={sessionId} />
             {/* Chip rows: each carries its own `pt-2.5 px-3 order-first`
                 so they float above the textarea via flex `order` and
                 produce zero DOM when their data is empty — wrapping them

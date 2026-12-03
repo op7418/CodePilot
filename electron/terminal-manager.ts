@@ -150,16 +150,11 @@ export class TerminalManager {
       if (fs.existsSync(p)) return p;
     }
 
-    // Try to find via 'where git'
+    // Pure-Node PATH scan on Windows (avoids GBK `where git` — #691)
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { execFileSync } = require('child_process');
-      const whereResult = execFileSync('where', ['git'], {
-        timeout: 3000, encoding: 'utf-8', shell: true, stdio: 'pipe',
-      });
-      for (const line of whereResult.trim().split(/\r?\n/)) {
-        const gitExe = line.trim();
-        if (!gitExe) continue;
+      const { findExecutablesInPathWindows } = require('../src/lib/platform');
+      for (const gitExe of findExecutablesInPathWindows('git', process.env.PATH || '')) {
         const gitDir = path.dirname(path.dirname(gitExe));
         const bashPath = path.join(gitDir, 'bin', 'bash.exe');
         if (fs.existsSync(bashPath)) return bashPath;

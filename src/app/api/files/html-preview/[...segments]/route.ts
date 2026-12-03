@@ -210,6 +210,12 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ segments: string[] }> },
 ) {
+  // Reject programmatic fetch/XHR reads (`Sec-Fetch-Dest: empty`). Legitimate
+  // callers are the sandboxed preview iframe (`iframe`), Electron's thumbnail
+  // capture window (`document` with App Token), and relative subresources.
+  if (request.headers.get('sec-fetch-dest') === 'empty') {
+    return errorResponse(403, 'forbidden_fetch_dest', 'Direct fetch access to html-preview is not allowed');
+  }
   const { segments } = await params;
   // The interactive flag only governs the DOCUMENT response's CSP.
   // Subresource fetches (browser-resolved from relative URLs) arrive

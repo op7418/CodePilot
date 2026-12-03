@@ -79,17 +79,19 @@ describe('codepilot_schedule_task kind contract (Phase 3 Step 3)', () => {
   });
 
   it('/api/tasks/schedule POST validates kind server-side', () => {
-    const src = read('app/api/tasks/schedule/route.ts');
+    const routeSrc = read('app/api/tasks/schedule/route.ts');
+    assert.match(routeSrc, /createScheduledTaskFromInput/);
+    const src = read('lib/scheduled-task-service.ts');
     assert.match(
       src,
       /kind/,
-      '/api/tasks/schedule route must read `kind` from the request body',
+      'scheduled-task-service must read `kind` from the request body',
     );
     // Validation must reject missing / non-enum kind.
     assert.match(
       src,
       /kind\s*!==\s*['"]reminder['"]\s*&&\s*kind\s*!==\s*['"]ai_task['"]/,
-      'route must reject any kind that is not exactly \'reminder\' or \'ai_task\'',
+      'service must reject any kind that is not exactly \'reminder\' or \'ai_task\'',
     );
     assert.match(
       src,

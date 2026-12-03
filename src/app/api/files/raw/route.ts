@@ -3,6 +3,8 @@ import fs from 'fs/promises';
 import { createReadStream } from 'fs';
 import path from 'path';
 import os from 'os';
+import { assertRealPathInBase, FileIOError } from '@/lib/files';
+import { buildSafeFileResponseHeaders } from '@/lib/safe-file-response';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -102,24 +104,20 @@ export async function GET(request: NextRequest) {
   const resolved = path.resolve(filePath);
   const homeDir = os.homedir();
 
-  // Only allow reading files within the user's home directory
-  if (!isPathSafe(homeDir, resolved)) {
-    return new Response(JSON.stringify({ error: 'File is outside the allowed scope' }), {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-
+  // Only allow reading files within the user's home directory (symlink-aware)
+  let realTarget: string | null;
   try {
-    await fs.access(resolved);
-  } catch {
-    return new Response(JSON.stringify({ error: 'File not found' }), {
-      status: 404,
+    realTarget = await assertRealPathInBase(resolved, homeDir);
+  } catch (err) {
+    const notFound = err instanceof FileIOError && err.code === 'not_found';
+    return new Response(JSON.stringify({ error: notFound ? 'File not found' : 'File is outside the allowed scope' }), {
+      status: notFound ? 404 : 403,
       headers: { 'Content-Type': 'application/json' },
     });
   }
+  const safePath = realTarget ?? resolved;
 
-  const stat = await fs.stat(resolved);
+  const stat = await fs.stat(safePath);
   if (!stat.isFile()) {
     return new Response(JSON.stringify({ error: 'Not a file' }), {
       status: 400,
@@ -127,14 +125,14 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const ext = path.extname(resolved).toLowerCase();
+  const ext = path.extname(safePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
   // Stream large files (>10 MB) to avoid buffering into memory
   const MAX_BUFFERED_SIZE = 10 * 1024 * 1024;
 
   if (stat.size > MAX_BUFFERED_SIZE) {
-    const nodeStream = createReadStream(resolved);
+    const nodeStream = createReadStream(safePath);
     const webStream = new ReadableStream({
       start(controller) {
         nodeStream.on('data', (chunk: Buffer | string) => {
@@ -149,20 +147,18 @@ export async function GET(request: NextRequest) {
     });
 
     return new Response(webStream, {
-      headers: {
-        'Content-Type': contentType,
-        'Content-Length': String(stat.size),
-        'Content-Disposition': `inline; filename="${path.basename(resolved)}"`,
-      },
+      headers: buildSafeFileResponseHeaders(
+        safePath,
+        contentType,
+        { 'Content-Length': String(stat.size) },
+        { defaultInline: true },
+      ),
     });
   }
 
-  const buffer = await fs.readFile(resolved);
+  const buffer = await fs.readFile(safePath);
 
   return new Response(buffer, {
-    headers: {
-      'Content-Type': contentType,
-      'Content-Disposition': `inline; filename="${path.basename(resolved)}"`,
-    },
+    headers: buildSafeFileResponseHeaders(safePath, contentType, {}, { defaultInline: true }),
   });
 }

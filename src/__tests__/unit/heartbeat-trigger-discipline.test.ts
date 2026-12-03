@@ -640,13 +640,15 @@ describe('ensureHeartbeatTask refresh discipline', () => {
     });
     // The createScheduledTask helper allows this only because
     // ensureHeartbeatTask (the legitimate caller) needs to. The
-    // route layer is the gate against AI-tool callers. Pin the
-    // route-level rejection in source.
+    // route/service layer is the gate against AI-tool callers. Pin the
+    // delegation in route.ts and the 400 rejection in scheduled-task-service.ts.
     const routeSrc = read('app/api/tasks/schedule/route.ts');
+    assert.match(routeSrc, /createScheduledTaskFromInput/);
+    const serviceSrc = read('lib/scheduled-task-service.ts');
     assert.match(
-      routeSrc,
+      serviceSrc,
       /body\.source\s*!==\s*undefined[\s\S]{0,500}status:\s*400/,
-      '/api/tasks/schedule must return 400 when the POST body carries a source field — that is the public-tool path, and only ensureHeartbeatTask (internal) is allowed to mint assistant_heartbeat rows.',
+      'scheduled-task-service must return 400 when the input carries a source field — that is the public-tool path, and only ensureHeartbeatTask (internal) is allowed to mint assistant_heartbeat rows.',
     );
     // And the persisted row's source is whatever createScheduledTask
     // got (defensive coerce keeps unknown → 'user'; explicit

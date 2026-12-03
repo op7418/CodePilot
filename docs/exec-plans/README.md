@@ -12,6 +12,7 @@
 
 | 文件 | 主题 | 状态 |
 |------|------|------|
+| [issue-triage-security-and-bugfix-2026-12.md](active/issue-triage-security-and-bugfix-2026-12.md) | **近期 Issue 调研与小版本修复计划（v0.70.1，v4）**：全局默认拦截本地 API Token 架构 + 5 项 P0 安全加固（`#693`/`#692`/`#669`/`#694`/`#687` 双 Runtime 子代理）、7 项确定性 Bug（`#691`/`#689`/`#648`/`#670`/`#665`/`#640`/`#623`）与 6 项已修复历史 Issue 清理 | 🟡 Code complete + Tests pass (5878 pass / 1 skip) + macOS arm64 打包安全冒烟全过（S1–S5）；准备发布 v0.70.1，Windows 打包冒烟待 CI / 真机验证 |
 | [antigravity-runtime.md](active/antigravity-runtime.md) | **Antigravity Runtime 接入**：通过 ACP 运行用户自己安装的未修改 `agy`，CodePilot 只做界面；不注入提示词 / MCP、不碰凭据、不做模型代理、不重放历史；只用自带的 Gemini 模型；完全访问对应 Turbo；助理不走该运行时；定时任务经 ACP 启动；CodePilot 自有能力在该运行时下如实标不支持 | ✅ Phase 0–6b 完成（2026-12-02）：Windows 默认路径发现与单测、服务端 `platform` 与非 macOS 测试版标注、macOS 真实界面实测均已完成，`exposedInPicker` 已放开为 `true`；待 Phase 7 定时任务 |
 | [astra-openai-oauth-compatibility.md](active/astra-openai-oauth-compatibility.md) | **Astra / OpenAI OAuth / Fable 5.1 兼容修复**：刷新并发、非阻塞目录、恢复提示、冷缓存能力与 Fable 协议 | 🟡 Code complete + Tests pass：5518 pass / 1 skip、后续旧聊天 E2E 2 pass；真实账号 smoke 待验证 |
 | [composer-model-route-permission-consolidation.md](active/composer-model-route-permission-consolidation.md) | **Composer 模型路线、能力参数与权限入口收口**：Favorites 精确组合 + Runtime 左栏、Provider 分组模型右栏、能力描述符、上下文/Send 末端布局与权限档位双向映射 | 🟡 本轮 UI/定向 unit/scoped E2E 通过；三 Runtime 真实 effective-wire smoke 待执行（Tier 2） |

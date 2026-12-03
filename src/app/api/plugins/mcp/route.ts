@@ -11,6 +11,7 @@ import {
   type RuntimeInjectionMatrix,
 } from '@/lib/extension-injection-matrix';
 import { BUILTIN_MCP_CATALOG } from '@/lib/builtin-mcp-catalog';
+import { validatePrivilegedLocalMutation } from '@/lib/local-request-guard';
 import type {
   MCPServerConfig,
   MCPConfigResponse,
@@ -127,6 +128,10 @@ export async function GET(): Promise<NextResponse<MCPConfigResponse | ErrorRespo
 export async function PUT(
   request: NextRequest
 ): Promise<NextResponse<SuccessResponse | ErrorResponse>> {
+  const guardError = validatePrivilegedLocalMutation(request);
+  if (guardError) {
+    return NextResponse.json({ error: guardError.error }, { status: guardError.status });
+  }
   try {
     const body = await request.json();
     const incoming = body.mcpServers as Record<string, MCPServerConfig & { _source?: string }>;
@@ -195,6 +200,10 @@ export async function PUT(
 export async function POST(
   request: NextRequest
 ): Promise<NextResponse<SuccessResponse | ErrorResponse>> {
+  const guardError = validatePrivilegedLocalMutation(request);
+  if (guardError) {
+    return NextResponse.json({ error: guardError.error }, { status: guardError.status });
+  }
   try {
     const body = await request.json();
     const { name, server } = body as { name: string; server: MCPServerConfig };

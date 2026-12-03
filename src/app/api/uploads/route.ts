@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import fs from 'fs/promises';
 import path from 'path';
 import { assertRealPathInBase, FileIOError } from '@/lib/files';
+import { buildSafeFileResponseHeaders } from '@/lib/safe-file-response';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -74,9 +75,8 @@ export async function GET(request: NextRequest) {
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
   return new Response(buffer, {
-    headers: {
-      'Content-Type': contentType,
+    headers: buildSafeFileResponseHeaders(resolved, contentType, {
       'Cache-Control': 'public, max-age=31536000, immutable',
-    },
+    }),
   });
 }

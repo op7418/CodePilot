@@ -8,6 +8,7 @@ import { spawn } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ToolContext } from './index';
+import { stripLocalApiTokenEnv } from '../local-api-token';
 
 const MAX_OUTPUT_BYTES = 1024 * 1024; // 1MB
 const DEFAULT_TIMEOUT_MS = 120_000;   // 2 minutes
@@ -24,7 +25,7 @@ export function buildShellLaunch(
   options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
 ): ShellLaunch {
   const platform = options.platform ?? process.platform;
-  const env = options.env ?? process.env;
+  const env = stripLocalApiTokenEnv({ ...(options.env ?? process.env) });
   if (platform !== 'win32') {
     return { command: 'bash', args: ['-c', command], env: { ...env, TERM: 'dumb' } };
   }

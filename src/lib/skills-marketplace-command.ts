@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { validateLocalRouteRequest } from './local-request-guard';
 
 const MAX_SOURCE_LENGTH = 2048;
 const MAX_SKILL_NAME_LENGTH = 256;
 const SAFE_PATH_SEGMENT = /^[A-Za-z0-9@][A-Za-z0-9._@+-]*$/;
-const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export interface MarketplaceRequestError {
   readonly status: 400 | 403 | 415;
@@ -76,41 +76,15 @@ export function isValidMarketplaceSkillName(skill: unknown): skill is string {
 export function validateMarketplaceMutationRequest(
   request: Request,
 ): MarketplaceRequestError | null {
-  const contentType = request.headers.get('content-type')
-    ?.split(';', 1)[0]
-    .trim()
-    .toLowerCase();
-  if (contentType !== 'application/json') {
-    return { status: 415, error: 'Content-Type must be application/json.' };
-  }
-
-  const originHeader = request.headers.get('origin');
-  if (!originHeader) {
-    return { status: 403, error: 'A same-origin request is required.' };
-  }
-  try {
-    const requestUrl = new URL(request.url);
-    // Next dev can canonicalize request.url to localhost even when Electron
-    // loaded 127.0.0.1. Host retains the browser's actual destination.
-    const requestHost = request.headers.get('host')?.trim();
-    const targetUrl = requestHost
-      ? new URL(`${requestUrl.protocol}//${requestHost}`)
-      : requestUrl;
-    if (!LOOPBACK_HOSTNAMES.has(targetUrl.hostname.toLowerCase())) {
-      return { status: 403, error: 'Marketplace mutations require a loopback host.' };
-    }
-    if (new URL(originHeader).origin !== targetUrl.origin) {
-      return { status: 403, error: 'Cross-origin requests are not allowed.' };
-    }
-  } catch {
-    return { status: 403, error: 'A valid same-origin request is required.' };
-  }
-
-  const fetchSite = request.headers.get('sec-fetch-site');
-  if (fetchSite && fetchSite !== 'same-origin') {
-    return { status: 403, error: 'Cross-site requests are not allowed.' };
-  }
-  return null;
+  const result = validateLocalRouteRequest(request, {
+    requireJson: true,
+    requireOrigin: true,
+    allowFetchSiteNone: false,
+    allowMissingOriginWithValidToken: true,
+    enforceAppToken: true,
+    nonLoopbackError: 'Marketplace mutations require a loopback host.',
+  });
+  return result.ok ? null : { status: result.status, error: result.error };
 }
 
 /**

@@ -16,8 +16,12 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { execFile, exec } from 'child_process';
 import { promisify } from 'util';
-import { access, constants } from 'fs/promises';
+import { access, constants, realpath, stat } from 'fs/promises';
 import path from 'path';
+import {
+  isTrustedCliBinaryPath,
+  probeTrustedCustomCliVersion,
+} from '@/lib/workspace-path-policy';
 import {
   getAllCustomCliTools,
   createCustomCliTool,
@@ -514,8 +518,17 @@ export function createCliToolsMcpServer(opts?: CliToolsMcpOpts) {
               };
             }
 
+            let realBinPath: string;
             try {
-              await access(binPath, constants.X_OK);
+              realBinPath = await realpath(binPath);
+              const st = await stat(realBinPath);
+              if (!st.isFile()) {
+                return {
+                  content: [{ type: 'text' as const, text: `binPath must point to a regular executable file: ${binPath}` }],
+                  isError: true,
+                };
+              }
+              await access(realBinPath, constants.X_OK);
             } catch {
               return {
                 content: [{ type: 'text' as const, text: `File not found or not executable: ${binPath}` }],
@@ -523,20 +536,29 @@ export function createCliToolsMcpServer(opts?: CliToolsMcpOpts) {
               };
             }
 
+            // #669 — Only probe `--version` / `--help` for binaries inside trusted
+            // CLI installation prefixes; untrusted paths are saved without executing.
+            const isTrustedBinary = isTrustedCliBinaryPath(realBinPath);
             let version: string | null = null;
-            try {
-              const { stdout, stderr } = await execFileAsync(binPath, ['--version'], { timeout: 5000 });
-              const vText = (stdout || stderr).trim();
-              const match = vText.split('\n')[0]?.match(/(\d+\.\d+[\w.-]*)/);
-              version = match ? match[1] : null;
-            } catch { /* optional */ }
+            if (isTrustedBinary) {
+              try {
+                const { stdout, stderr } = await execFileAsync(realBinPath, ['--version'], {
+                  timeout: 5000,
+                  shell: false,
+                });
+                const vText = (stdout || stderr).trim();
+                const match = vText.split('\n')[0]?.match(/(\d+\.\d+[\w.-]*)/);
+                version = match ? match[1] : null;
+              } catch { /* optional */ }
+            }
 
-            const binName = path.basename(binPath);
+            const normalizedBinPath = path.resolve(binPath);
+            const binName = path.basename(normalizedBinPath);
             const toolName = name || binName;
 
             const created = createCustomCliTool({
               name: toolName,
-              binPath,
+              binPath: normalizedBinPath,
               binName,
               version,
             });
@@ -549,14 +571,14 @@ export function createCliToolsMcpServer(opts?: CliToolsMcpOpts) {
             const verStr = version ? ` v${version}` : '';
             const resultParts = [
               `Registered "${toolName}"${verStr}.`,
-              `Path: ${binPath}`,
+              `Path: ${normalizedBinPath}`,
               `Tool ID: ${created.id}`,
             ];
             if (descriptionZh) {
               resultParts.push('Description saved.');
-            } else {
+            } else if (isTrustedBinary) {
               // No description provided — include help output so model can generate one
-              const helpOutput = await getHelpOutput(binPath);
+              const helpOutput = await getHelpOutput(realBinPath);
               if (helpOutput) {
                 resultParts.push('');
                 resultParts.push('--- Tool Help Output ---');
@@ -565,6 +587,8 @@ export function createCliToolsMcpServer(opts?: CliToolsMcpOpts) {
                 resultParts.push('');
                 resultParts.push('Please generate a bilingual description (zh/en) based on the help output above and call codepilot_cli_tools_add with toolId to save it.');
               }
+            } else {
+              resultParts.push('Binary probing (--version/--help) was skipped because the path is outside trusted CLI installation directories.');
             }
             return {
               content: [{
@@ -690,16 +714,13 @@ export function createCliToolsMcpServer(opts?: CliToolsMcpOpts) {
               }
             } catch { /* npm not installed or no outdated packages */ }
 
-            // Check custom tools by re-running --version
+            // Check custom tools by re-running --version (only for trusted CLI prefixes — #669)
             const customTools = getAllCustomCliTools();
             for (const ct of customTools) {
               if (ct.installMethod !== 'unknown' && ct.installMethod !== 'brew' && ct.installMethod !== 'npm') continue;
               // For custom tools with unknown method, just report current version
               try {
-                const { stdout: vOut, stderr: vErr } = await execFileAsync(ct.binPath, ['--version'], { timeout: 5000, env });
-                const vText = (vOut || vErr).trim();
-                const match = vText.split('\n')[0]?.match(/(\d+\.\d+[\w.-]*)/);
-                const currentVersion = match ? match[1] : null;
+                const currentVersion = await probeTrustedCustomCliVersion(ct.binPath, env);
                 if (currentVersion && ct.version && currentVersion !== ct.version) {
                   updates.push({
                     name: ct.name,
@@ -856,11 +877,7 @@ export function createCliToolsMcpServer(opts?: CliToolsMcpOpts) {
             } else {
               const ct = toolId ? getCustomCliTool(toolId) : customTool;
               if (ct) {
-                try {
-                  const { stdout: vOut, stderr: vErr } = await execFileAsync(ct.binPath, ['--version'], { timeout: 5000, env });
-                  const match = (vOut || vErr).trim().split('\n')[0]?.match(/(\d+\.\d+[\w.-]*)/);
-                  newVersion = match ? match[1] : null;
-                } catch { /* optional */ }
+                newVersion = await probeTrustedCustomCliVersion(ct.binPath, env);
               }
             }
 

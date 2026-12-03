@@ -1,4 +1,9 @@
-import { createStreamTurnOutcome, NON_SUCCESSFUL_TERMINAL_FINISH_REASONS } from './stream-turn-outcome';
+import {
+  createStreamTurnOutcome,
+  extractSdkResultErrors,
+  formatSdkResultErrorMessage,
+  NON_SUCCESSFUL_TERMINAL_FINISH_REASONS,
+} from './stream-turn-outcome';
 import { enqueueCommittedMemoryTurn, getMemoryTurnUserMessageId } from './memory-lifecycle';
 import { getAssistantMemoryWorkspace } from './memory-binding';
 // Server-side SSE collection + assistant persistence for POST /api/chat.
@@ -415,14 +420,12 @@ export async function collectStreamResponse(
                 }
                 if (resultData.is_error) {
                   hasError = true;
-                  // #629 — surface the result error so the empty-assistant guard
-                  // below persists a visible **Error:** bubble; otherwise a failed
-                  // is_error result turn looks like "no answer" after refresh.
+                  // #629 / #670 — surface the result error so the empty-assistant guard
+                  // below persists a visible **Error:** bubble without ever rendering
+                  // the literal `'success'` subtype as an error message.
                   if (!errorMessage) {
-                    errorMessage =
-                      (Array.isArray(resultData.errors) && resultData.errors.length
-                        ? resultData.errors.join('\n')
-                        : resultData.subtype) || 'The conversation ended with an error';
+                    const resultErrors = extractSdkResultErrors(resultData);
+                    errorMessage = formatSdkResultErrorMessage(resultErrors, resultData.subtype);
                   }
                 } else if (!sawNonSuccessfulTerminalResult) {
                   sawSuccessfulResult = true;

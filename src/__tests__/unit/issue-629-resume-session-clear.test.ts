@@ -80,10 +80,10 @@ describe('#629 — claude-client wiring (source pins)', () => {
     );
   });
 
-  it('reads resultMsg.errors via cast (SDKResultSuccess has no errors[])', () => {
+  it('reads resultMsg.errors via extractSdkResultErrors (SDKResultSuccess has no errors[])', () => {
     assert.match(
       src,
-      /const resultErrors = \(resultMsg as SDKResultMessage & \{ errors\?: string\[\] \}\)\.errors \?\? \[\]/,
+      /const resultErrors = extractSdkResultErrors\(/,
     );
   });
 
@@ -139,8 +139,8 @@ describe('#629 — collect-stream-response persistence wiring (source pins)', ()
   it('P2 — populates errorMessage from result errors/subtype for the empty-assistant fallback', () => {
     assert.match(
       collectSrc,
-      /if \(resultData\.is_error\) \{[\s\S]{0,420}errorMessage =[\s\S]{0,200}resultData\.errors[\s\S]{0,80}resultData\.subtype/,
-      'an is_error result must populate errorMessage (errors.join or subtype) so the **Error:** bubble persists',
+      /if \(resultData\.is_error\) \{[\s\S]{0,420}extractSdkResultErrors\(resultData\)[\s\S]{0,120}errorMessage = formatSdkResultErrorMessage\(resultErrors, resultData\.subtype\)/,
+      'an is_error result must populate errorMessage via extractSdkResultErrors + formatSdkResultErrorMessage so the **Error:** bubble persists without surfacing literal "success"',
     );
   });
 });

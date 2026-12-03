@@ -44,6 +44,7 @@ import { findClaudeBinary, invalidateClaudePathCache } from './platform';
 import { assertCliProviderLaunchAllowed } from './cli-maintenance-lease';
 import { notifyPermissionRequest, notifyGeneric } from './telegram-bot';
 import { classifyError, formatClassifiedError, isSessionStateResultError } from './error-classifier';
+import { extractSdkResultErrors, formatSdkResultErrorMessage } from './stream-turn-outcome';
 import { resolveWorkingDirectory } from './working-directory';
 import { wrapController } from './safe-stream';
 import { type ShadowHome } from './claude-home-shadow';
@@ -2809,9 +2810,12 @@ export function streamClaudeSdk(options: ClaudeStreamOptions): ReadableStream<st
                 resumeFallback: latencyResumeFallback,
               });
               logClaudeRuntimeLatency(usageWithLatency);
-              // #629 — SDKResultError carries errors[]; SDKResultSuccess doesn't,
-              // so read it via cast (mirrors the terminal_reason access above).
-              const resultErrors = (resultMsg as SDKResultMessage & { errors?: string[] }).errors ?? [];
+              // #629 / #670 — SDKResultError carries errors[]; some SDK error turns
+              // arrive with subtype='success' + is_error=true and place the error text
+              // in resultMsg.result. Extract both without ever surfacing literal 'success'.
+              const resultErrors = extractSdkResultErrors(
+                resultMsg as SDKResultMessage & { errors?: string[]; result?: unknown },
+              );
               controller.enqueue(formatSSE({
                 type: 'result',
                 data: JSON.stringify({
@@ -2847,7 +2851,7 @@ export function streamClaudeSdk(options: ClaudeStreamOptions): ReadableStream<st
                   clearSdkSessionIfOwner(sessionId, options.lockId);
                 }
                 const errTitle = 'Conversation error';
-                const errMsg = resultMsg.subtype || 'The conversation ended with an error';
+                const errMsg = formatSdkResultErrorMessage(resultErrors, resultMsg.subtype);
                 controller.enqueue(formatSSE({
                   type: 'status',
                   data: JSON.stringify({ notification: true, title: errTitle, message: errMsg }),

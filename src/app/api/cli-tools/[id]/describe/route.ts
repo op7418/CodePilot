@@ -6,6 +6,7 @@ import { generateTextViaSdk } from '@/lib/claude-client';
 import { upsertCliToolDescription, getCustomCliTool } from '@/lib/db';
 import { detectAllCliTools } from '@/lib/cli-tools-detect';
 import { getExpandedPath } from '@/lib/platform';
+import { resolveTrustedCustomCliBinary } from '@/lib/workspace-path-policy';
 
 const execFileAsync = promisify(execFile);
 
@@ -69,7 +70,10 @@ export async function POST(
       // Find the binary path
       let binPath: string | null = null;
       if (customTool) {
-        binPath = customTool.binPath;
+        // #669 — Do NOT execute untrusted custom binary paths during describe;
+        // only probe `--help` when the canonical target is a regular file inside
+        // a trusted CLI installation prefix.
+        binPath = await resolveTrustedCustomCliBinary(customTool.binPath);
       } else {
         const bins = catalogTool?.binNames ?? (extraEntry ? [extraEntry[2]] : []);
         for (const bin of bins) {
@@ -83,7 +87,11 @@ export async function POST(
       if (binPath) {
         for (const flag of ['--help', '-h']) {
           try {
-            const { stdout, stderr } = await execFileAsync(binPath, [flag], { timeout: 5000, env });
+            const { stdout, stderr } = await execFileAsync(binPath, [flag], {
+              timeout: 5000,
+              env,
+              shell: false,
+            });
             const output = (stdout || stderr).trim();
             if (output.length > 50) {
               helpContext = `\n\nTool --help output (use this as primary reference for generating the description):\n\`\`\`\n${output.slice(0, 2000)}\n\`\`\``;

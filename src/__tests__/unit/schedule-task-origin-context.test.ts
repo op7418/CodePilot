@@ -75,26 +75,21 @@ describe('createNotificationMcpServer accepts hidden run context (Codex P1)', ()
     );
   });
 
-  it('schedule_task execute closure injects origin_session_id + working_directory into POST body', () => {
+  it('schedule_task execute closure injects origin_session_id + working_directory into in-process schedule call', () => {
     const src = read('lib/notification-mcp.ts');
-    // Match the body of the JSON.stringify({...}) that goes to
-    // /api/tasks/schedule. The fetch call has a template literal with
-    // `${getBaseUrl()}` whose inner `)` confuses simpler patterns; we
-    // anchor on the URL substring and walk forward to the next
-    // `JSON.stringify({...})` to grab the body shape.
     const block = src.match(
-      /\/api\/tasks\/schedule[\s\S]{0,400}?JSON\.stringify\(\s*\{[\s\S]{0,1500}?\}\s*\)/,
+      /createScheduledTaskFromInput\(\s*\{[\s\S]{0,1500}?\}\s*\)/,
     );
-    assert.ok(block, 'notification-mcp.ts must POST to /api/tasks/schedule from the durable=true branch.');
+    assert.ok(block, 'notification-mcp.ts must call createScheduledTaskFromInput from the durable=true branch.');
     assert.match(
       block![0],
       /origin_session_id:\s*ctx\.sessionId/,
-      'POST body must inject ctx.sessionId as origin_session_id (model has no way to know its own chat session id).',
+      'schedule call must inject ctx.sessionId as origin_session_id (model has no way to know its own chat session id).',
     );
     assert.match(
       block![0],
       /working_directory:\s*ctx\.workingDirectory/,
-      'POST body must inject ctx.workingDirectory (model would have no way to know the resolved cwd otherwise).',
+      'schedule call must inject ctx.workingDirectory (model would have no way to know the resolved cwd otherwise).',
     );
   });
 
@@ -135,14 +130,12 @@ describe('createNotificationTools accepts hidden run context (parity with MCP va
     );
   });
 
-  it('schedule_task POST + session-task literal both inject origin_session_id + working_directory', () => {
+  it('schedule_task in-process call + session-task literal both inject origin_session_id + working_directory', () => {
     const src = read('lib/builtin-tools/notification.ts');
-    // Same regex strategy as the MCP variant: anchor on
-    // /api/tasks/schedule and scan forward to the JSON.stringify body.
     const block = src.match(
-      /\/api\/tasks\/schedule[\s\S]{0,400}?JSON\.stringify\(\s*\{[\s\S]{0,1500}?\}\s*\)/,
+      /createScheduledTaskFromInput\(\s*\{[\s\S]{0,1500}?\}\s*\)/,
     );
-    assert.ok(block, 'builtin-tools/notification.ts must POST to /api/tasks/schedule.');
+    assert.ok(block, 'builtin-tools/notification.ts must call createScheduledTaskFromInput.');
     assert.match(block![0], /origin_session_id:\s*ctx\.sessionId/);
     assert.match(block![0], /working_directory:\s*ctx\.workingDirectory/);
     const sessionTaskLiteral = src.match(
@@ -211,15 +204,17 @@ describe('claude-client + agent-tools plumb the context through registration', (
 // ──────────────────────────────────────────────────────────────────
 
 describe('/api/tasks/schedule route accepts origin_session_id + blocks source override', () => {
-  it('route reads origin_session_id from body and forwards to createScheduledTask', () => {
-    const src = read('app/api/tasks/schedule/route.ts');
+  it('route delegates to scheduled-task-service which reads origin_session_id and forwards to createScheduledTask', () => {
+    const routeSrc = read('app/api/tasks/schedule/route.ts');
+    assert.match(routeSrc, /createScheduledTaskFromInput/);
+    const src = read('lib/scheduled-task-service.ts');
     assert.match(
       src,
       /origin_session_id/,
-      'route must destructure origin_session_id from the POST body.',
+      'service must destructure origin_session_id from the input.',
     );
     const callBlock = src.match(/createScheduledTask\(\s*\{[\s\S]{0,800}?\}\s*\)/);
-    assert.ok(callBlock, 'route must call createScheduledTask with a single options object.');
+    assert.ok(callBlock, 'service must call createScheduledTask with a single options object.');
     assert.match(
       callBlock![0],
       /origin_session_id:\s*origin_session_id/,
@@ -228,11 +223,13 @@ describe('/api/tasks/schedule route accepts origin_session_id + blocks source ov
   });
 
   it('route returns 400 when body.source is provided (heartbeat is system-injected only)', () => {
-    const src = read('app/api/tasks/schedule/route.ts');
+    const routeSrc = read('app/api/tasks/schedule/route.ts');
+    assert.match(routeSrc, /createScheduledTaskFromInput/);
+    const src = read('lib/scheduled-task-service.ts');
     assert.match(
       src,
       /body\.source\s*!==\s*undefined[\s\S]{0,500}status:\s*400/,
-      'route must reject body.source — codepilot_schedule_task should never be able to mint heartbeat-source rows; that is reserved for ensureHeartbeatTask.',
+      'service must reject body.source — codepilot_schedule_task should never be able to mint heartbeat-source rows; that is reserved for ensureHeartbeatTask.',
     );
   });
 });

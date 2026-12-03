@@ -1102,6 +1102,24 @@ export function stopStreamWith(
 }
 
 export function stopStream(sessionId: string): void {
+  // Restore any queued messages back into the composer draft (#665) when
+  // stopping an active turn: either still queued right now, or cleared
+  // synchronously on the immediately preceding line (ChatView.stopStreaming
+  // calls setMessageQueue([]) right before stopStream(sessionId)).
+  let queuedToRestore = getMessageQueue(sessionId);
+  if (queuedToRestore.length > 0) {
+    updateMessageQueue(sessionId, []);
+  }
+  const syncCleared = consumeRecentlyClearedQueue(sessionId);
+  if (queuedToRestore.length === 0 && syncCleared.length > 0) {
+    queuedToRestore = syncCleared;
+  }
+  if (queuedToRestore.length > 0 && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('codepilot:restore-queued-draft', {
+      detail: { sessionId, queued: queuedToRestore },
+    }));
+  }
+
   const stream = getStreamsMap().get(sessionId);
   stopStreamWith(
     stream,
@@ -1423,17 +1441,49 @@ export function getMessageQueue(sessionId: string): QueuedMessage[] {
  * unchanged). An emptied queue deletes its map entry so drained/stopped
  * sessions don't leak in the module-global map.
  */
+const RECENTLY_CLEARED_QUEUES_KEY = '__codepilot_recently_cleared_queues__';
+
+function getRecentlyClearedQueuesMap(): Map<string, QueuedMessage[]> {
+  const g = globalThis as Record<string, unknown>;
+  if (!g[RECENTLY_CLEARED_QUEUES_KEY]) {
+    g[RECENTLY_CLEARED_QUEUES_KEY] = new Map<string, QueuedMessage[]>();
+  }
+  return g[RECENTLY_CLEARED_QUEUES_KEY] as Map<string, QueuedMessage[]>;
+}
+
+function consumeRecentlyClearedQueue(sessionId: string): QueuedMessage[] {
+  const map = getRecentlyClearedQueuesMap();
+  const queued = map.get(sessionId);
+  if (!queued) return [];
+  map.delete(sessionId);
+  return queued;
+}
+
 export function updateMessageQueue(
   sessionId: string,
   updater: QueuedMessage[] | ((prev: QueuedMessage[]) => QueuedMessage[]),
 ): void {
   const map = getQueuesMap();
+  const recentlyCleared = getRecentlyClearedQueuesMap();
   const prev = map.get(sessionId) ?? [];
   const next = typeof updater === 'function' ? updater([...prev]) : updater;
   if (next.length === 0) {
     map.delete(sessionId);
+    if (prev.length > 0) {
+      const snapshot = [...prev];
+      recentlyCleared.set(sessionId, snapshot);
+      // Expire at the end of the current synchronous turn so only a synchronous
+      // stopStream(sessionId) immediately following setMessageQueue([]) can
+      // restore this snapshot; normal dequeue or cancel-item never leaks.
+      queueMicrotask(() => {
+        if (recentlyCleared.get(sessionId) === snapshot) {
+          recentlyCleared.delete(sessionId);
+        }
+      });
+    }
   } else {
     map.set(sessionId, [...next]);
+    recentlyCleared.delete(sessionId);
   }
   notifyQueue(sessionId);
 }

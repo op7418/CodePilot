@@ -234,4 +234,9 @@
   - Squirrel.Mac 安装时没有找到按 `LSMinimumSystemVersion` 检查的逻辑。不加这个字段时，macOS 12 用户会下载并装上新版，然后新版因系统版本不够被拒绝启动，旧版已经被替换。
   - 拦不住的情况：没有 electron-updater 的旧版本（macOS v0.67.5 以前）、非官方构建、走 GitHub 手动下载的路径。这些用户仍会看到新版本，下载的包却打不开。
 
+## Next.js 与 SDK 运行时
+
+- Next.js 16.4.6 `output: 'standalone'` 单进程启动下，`src/proxy.ts` 运行在 Node.js runtime，并与 `src/instrumentation.ts`、App Router API route handler 共享同一个进程内 `globalThis`（含 `Symbol.for(...)` 键）。（2026-12-03 standalone 实测）
+- `@anthropic-ai/claude-agent-sdk@0.2.111` 源码核实：只要 `query({ prompt, options: { canUseTool } })` 传入了 `canUseTool`，即使 `prompt` 为普通 `string`，SDK 仍统一以 `--input-format stream-json --output-format stream-json --permission-prompt-tool stdio` 启动子进程，双向控制通道与 `canUseTool` 审批回调均正常连通。（2026-12-03 读 SDK `sdk.mjs` 核实）
+
 完整的发版门禁见 [rules/release.md](rules/release.md)。

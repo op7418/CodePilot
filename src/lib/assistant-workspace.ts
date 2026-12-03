@@ -223,8 +223,114 @@ export function reconcileInstructionMirrors(dir: string): InstructionMirrorsReco
 // Daily Memory
 // ==========================================
 
+function resolveCanonicalAllowingMissing(targetPath: string): string {
+  const abs = path.resolve(targetPath);
+  const tail: string[] = [];
+  let cursor = abs;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cursor);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return abs;
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function isInsideCanonicalBase(candidate: string, realBase: string): boolean {
+  const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+  const normBase = process.platform === 'win32' ? realBase.toLowerCase() : realBase;
+  const rel = path.relative(normBase, normCandidate);
+  return rel !== '' && rel !== '.' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * Verify that `targetPath` resolves strictly inside `workspaceDir` (#669).
+ *
+ * - Rejects live OR dangling symlinks whose resolved target falls outside
+ *   `workspaceDir` (e.g. a dangling `soul.md -> /outside/pwned.txt`).
+ * - Allows internal symlinks whose resolved target stays strictly inside
+ *   `workspaceDir` (e.g. `.assistant` or `memory/daily` linked to a subfolder
+ *   within the workspace).
+ * - Handles a deleted/not-yet-created `workspaceDir` gracefully so callers like
+ *   `saveState` / `ensureDailyDir` can still recreate the directory tree.
+ */
+export function assertSafeWorkspaceWriteTarget(
+  targetPath: string,
+  workspaceDir: string,
+): string {
+  const realBase = resolveCanonicalAllowingMissing(workspaceDir);
+  const absTarget = path.resolve(targetPath);
+  // Compare against both canonical and logical workspaceDir in case workspaceDir
+  // itself traverses a symlink (e.g. macOS /var -> /private/var).
+  const relFromReal = path.relative(realBase, absTarget);
+  const relFromLogical = path.relative(path.resolve(workspaceDir), absTarget);
+  const rel =
+    !relFromReal.startsWith('..') && !path.isAbsolute(relFromReal)
+      ? relFromReal
+      : relFromLogical;
+
+  if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`Refusing to write outside workspace: ${targetPath}`);
+  }
+
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cursor = realBase;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    cursor = path.join(cursor, seg);
+    let hops = 0;
+    while (true) {
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(cursor);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          // Remaining segments do not exist yet; return resolved path under verified cursor.
+          const rest = segments.slice(i + 1);
+          const finalPath = rest.length > 0 ? path.join(cursor, ...rest) : cursor;
+          if (!isInsideCanonicalBase(finalPath, realBase)) {
+            throw new Error(`Refusing to write outside workspace: ${targetPath}`);
+          }
+          return finalPath;
+        }
+        throw err;
+      }
+
+      if (!st.isSymbolicLink()) break;
+      if (++hops > 16) {
+        throw new Error(`Refusing to write through symlink loop inside workspace: ${seg}`);
+      }
+      // Follow one symlink hop (handles both live and dangling symlinks).
+      let resolvedHop: string;
+      try {
+        resolvedHop = fs.realpathSync(cursor);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new Error(`Refusing to write through unresolvable symlink inside workspace: ${seg}`);
+        }
+        const linkTarget = fs.readlinkSync(cursor);
+        const hopAbs = path.resolve(path.dirname(cursor), linkTarget);
+        resolvedHop = resolveCanonicalAllowingMissing(hopAbs);
+      }
+      if (!isInsideCanonicalBase(resolvedHop, realBase)) {
+        throw new Error(`Refusing to write through symlink escaping workspace: ${seg}`);
+      }
+      cursor = resolvedHop;
+    }
+  }
+
+  if (!isInsideCanonicalBase(cursor, realBase)) {
+    throw new Error(`Refusing to write outside workspace: ${targetPath}`);
+  }
+  return cursor;
+}
+
 export function ensureDailyDir(dir: string): string {
-  const dailyDir = path.join(dir, MEMORY_DAILY_DIR);
+  const dailyDir = assertSafeWorkspaceWriteTarget(path.join(dir, MEMORY_DAILY_DIR), dir);
   if (!fs.existsSync(dailyDir)) {
     fs.mkdirSync(dailyDir, { recursive: true });
   }
@@ -233,7 +339,7 @@ export function ensureDailyDir(dir: string): string {
 
 export function writeDailyMemory(dir: string, date: string, content: string): string {
   const dailyDir = ensureDailyDir(dir);
-  const filePath = path.join(dailyDir, `${date}.md`);
+  const filePath = assertSafeWorkspaceWriteTarget(path.join(dailyDir, `${date}.md`), dir);
   fs.writeFileSync(filePath, content, 'utf-8');
   return filePath;
 }
@@ -279,7 +385,7 @@ export function migrateStateV1ToV2(dir: string): void {
   ensureDailyDir(dir);
 
   // Create Inbox if not exists
-  const inboxDir = path.join(dir, 'Inbox');
+  const inboxDir = assertSafeWorkspaceWriteTarget(path.join(dir, 'Inbox'), dir);
   if (!fs.existsSync(inboxDir)) {
     fs.mkdirSync(inboxDir, { recursive: true });
   }
@@ -434,7 +540,7 @@ This workspace contains ${subdirs.length} directories and ${files.length} root f
 ${endMarker}`;
 
   const readmePath = path.join(dir, 'README.ai.md');
-  writeAiDoc(readmePath, readmeContent, startMarker, endMarker);
+  writeAiDoc(readmePath, readmeContent, startMarker, endMarker, dir);
   generated.push(readmePath);
 
   // PATH.ai.md — directory tree + role map
@@ -454,25 +560,32 @@ ${endMarker}`;
   treeLines.push(endMarker);
 
   const pathFilePath = path.join(dir, 'PATH.ai.md');
-  writeAiDoc(pathFilePath, treeLines.join('\n'), startMarker, endMarker);
+  writeAiDoc(pathFilePath, treeLines.join('\n'), startMarker, endMarker, dir);
   generated.push(pathFilePath);
 
   return generated;
 }
 
-function writeAiDoc(filePath: string, content: string, startMarker: string, endMarker: string): void {
-  if (fs.existsSync(filePath)) {
-    const existing = fs.readFileSync(filePath, 'utf-8');
+function writeAiDoc(
+  filePath: string,
+  content: string,
+  startMarker: string,
+  endMarker: string,
+  workspaceDir: string,
+): void {
+  const safePath = assertSafeWorkspaceWriteTarget(filePath, workspaceDir);
+  if (fs.existsSync(safePath)) {
+    const existing = fs.readFileSync(safePath, 'utf-8');
     const startIdx = existing.indexOf(startMarker);
     const endIdx = existing.indexOf(endMarker);
     if (startIdx !== -1 && endIdx !== -1) {
       const updated = existing.slice(0, startIdx) + content + existing.slice(endIdx + endMarker.length);
-      fs.writeFileSync(filePath, updated, 'utf-8');
+      fs.writeFileSync(safePath, updated, 'utf-8');
     } else {
-      fs.writeFileSync(filePath, content + '\n', 'utf-8');
+      fs.writeFileSync(safePath, content + '\n', 'utf-8');
     }
   } else {
-    fs.writeFileSync(filePath, content + '\n', 'utf-8');
+    fs.writeFileSync(safePath, content + '\n', { encoding: 'utf-8', flag: 'wx' });
   }
 }
 
@@ -506,7 +619,7 @@ export function validateWorkspace(dir: string): {
 }
 
 export function initializeWorkspace(dir: string): string[] {
-  const stateDir = path.join(dir, STATE_DIR);
+  const stateDir = assertSafeWorkspaceWriteTarget(path.join(dir, STATE_DIR), dir);
   if (!fs.existsSync(stateDir)) {
     fs.mkdirSync(stateDir, { recursive: true });
   }
@@ -522,13 +635,15 @@ export function initializeWorkspace(dir: string): string[] {
     e => !e.name.startsWith('.') && e.name !== 'Inbox' && e.name !== 'memory'
   );
 
-  // Create core workspace files (only if missing)
+  // Create core workspace files (only if missing); guard against dangling or
+  // live symlinks pointing outside the workspace (#669).
   const keys = Object.keys(FILE_MAP) as Array<keyof AssistantWorkspaceFiles>;
   for (const key of keys) {
     const resolved = resolveFile(dir, key);
     if (!resolved.exists) {
       const canonicalPath = path.join(dir, FILE_MAP[key][0]);
-      fs.writeFileSync(canonicalPath, FILE_TEMPLATES[key], 'utf-8');
+      const safePath = assertSafeWorkspaceWriteTarget(canonicalPath, dir);
+      fs.writeFileSync(safePath, FILE_TEMPLATES[key], { encoding: 'utf-8', flag: 'wx' });
       created.push(canonicalPath);
     }
   }
@@ -547,15 +662,16 @@ export function initializeWorkspace(dir: string): string[] {
 
   // Create V2 directories
   ensureDailyDir(dir);
-  const inboxDir = path.join(dir, 'Inbox');
+  const inboxDir = assertSafeWorkspaceWriteTarget(path.join(dir, 'Inbox'), dir);
   if (!fs.existsSync(inboxDir)) {
     fs.mkdirSync(inboxDir, { recursive: true });
   }
 
   // Create HEARTBEAT.md if not exists (V3)
   const heartbeatPath = path.join(dir, 'HEARTBEAT.md');
-  if (!fs.existsSync(heartbeatPath)) {
-    fs.writeFileSync(heartbeatPath, HEARTBEAT_TEMPLATE, 'utf-8');
+  const safeHeartbeatPath = assertSafeWorkspaceWriteTarget(heartbeatPath, dir);
+  if (!fs.existsSync(safeHeartbeatPath)) {
+    fs.writeFileSync(safeHeartbeatPath, HEARTBEAT_TEMPLATE, { encoding: 'utf-8', flag: 'wx' });
     created.push(heartbeatPath);
   }
 
@@ -772,11 +888,11 @@ export function loadState(dir: string): AssistantWorkspaceState {
 }
 
 export function saveState(dir: string, state: AssistantWorkspaceState): void {
-  const stateDir = path.join(dir, STATE_DIR);
+  const stateDir = assertSafeWorkspaceWriteTarget(path.join(dir, STATE_DIR), dir);
   if (!fs.existsSync(stateDir)) {
     fs.mkdirSync(stateDir, { recursive: true });
   }
-  const statePath = path.join(stateDir, STATE_FILE);
+  const statePath = assertSafeWorkspaceWriteTarget(path.join(stateDir, STATE_FILE), dir);
   const tmpPath = `${statePath}.tmp-${process.pid}-${cryptoRandomSuffix()}`;
   let fd: number | undefined;
   try {
@@ -865,41 +981,13 @@ export function generateDirectoryDocs(dir: string): string[] {
     const generatedBlock = `${startMarker}\n# ${subdir.name}\n\n${fileList}\n${endMarker}`;
 
     const readmePath = path.join(subdirPath, 'README.ai.md');
-
-    if (fs.existsSync(readmePath)) {
-      const existing = fs.readFileSync(readmePath, 'utf-8');
-      const startIdx = existing.indexOf(startMarker);
-      const endIdx = existing.indexOf(endMarker);
-
-      if (startIdx !== -1 && endIdx !== -1) {
-        const updated = existing.slice(0, startIdx) + generatedBlock + existing.slice(endIdx + endMarker.length);
-        fs.writeFileSync(readmePath, updated, 'utf-8');
-      } else {
-        fs.writeFileSync(readmePath, generatedBlock + '\n', 'utf-8');
-      }
-    } else {
-      fs.writeFileSync(readmePath, generatedBlock + '\n', 'utf-8');
-    }
-
+    writeAiDoc(readmePath, generatedBlock, startMarker, endMarker, dir);
     generated.push(readmePath);
 
     // Generate PATH.ai.md containing full path index
     const pathContent = `${startMarker}\n# ${subdir.name} — Path Index\n\nBase: \`${subdirPath}\`\n\n${subEntries.map(e => `- \`${path.join(subdirPath, e.name)}${e.isDirectory() ? '/' : ''}\``).sort().join('\n')}\n${endMarker}`;
     const pathFilePath = path.join(subdirPath, 'PATH.ai.md');
-
-    if (fs.existsSync(pathFilePath)) {
-      const existing = fs.readFileSync(pathFilePath, 'utf-8');
-      const startIdx = existing.indexOf(startMarker);
-      const endIdx = existing.indexOf(endMarker);
-      if (startIdx !== -1 && endIdx !== -1) {
-        const updated = existing.slice(0, startIdx) + pathContent + existing.slice(endIdx + endMarker.length);
-        fs.writeFileSync(pathFilePath, updated, 'utf-8');
-      } else {
-        fs.writeFileSync(pathFilePath, pathContent + '\n', 'utf-8');
-      }
-    } else {
-      fs.writeFileSync(pathFilePath, pathContent + '\n', 'utf-8');
-    }
+    writeAiDoc(pathFilePath, pathContent, startMarker, endMarker, dir);
     generated.push(pathFilePath);
   }
 

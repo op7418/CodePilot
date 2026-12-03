@@ -90,7 +90,7 @@ export function FileAwareSubmitButton({
  * from the file tree and adds the file as a proper attachment (capsule).
  * Uses /api/files/raw to fetch the real file binary, preserving type and content.
  */
-export function FileTreeAttachmentBridge() {
+export function FileTreeAttachmentBridge({ sessionId }: { sessionId?: string } = {}) {
   const attachments = usePromptInputAttachments();
 
   const handleAttach = useCallback(async (filePath: string) => {
@@ -124,6 +124,45 @@ export function FileTreeAttachmentBridge() {
     window.addEventListener('attach-file-to-chat', handler);
     return () => window.removeEventListener('attach-file-to-chat', handler);
   }, [handleAttach]);
+
+  // #665 — Restore non-directory file attachments from queued messages back into PromptInput.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{
+        sessionId?: string;
+        queued?: Array<{ files?: Array<{ name: string; type: string; data?: string; filePath?: string; originPath?: string }> }>;
+      }>).detail;
+      if (!detail || !Array.isArray(detail.queued) || detail.queued.length === 0) return;
+      if (detail.sessionId && sessionId && detail.sessionId !== sessionId) return;
+
+      const restoredFiles: File[] = [];
+      for (const item of detail.queued) {
+        for (const f of item.files ?? []) {
+          if (f.type === 'inode/directory') continue;
+          if (f.data) {
+            try {
+              const binary = atob(f.data);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+              }
+              restoredFiles.push(new File([bytes], f.name || 'file', { type: f.type || 'application/octet-stream' }));
+            } catch {
+              // ignore malformed base64
+            }
+          } else if (f.originPath || f.filePath) {
+            void handleAttach((f.originPath || f.filePath)!);
+          }
+        }
+      }
+      if (restoredFiles.length > 0) {
+        attachments.add(restoredFiles);
+      }
+    };
+
+    window.addEventListener('codepilot:restore-queued-draft', handler);
+    return () => window.removeEventListener('codepilot:restore-queued-draft', handler);
+  }, [attachments, handleAttach, sessionId]);
 
   return null;
 }

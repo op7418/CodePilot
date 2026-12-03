@@ -22,17 +22,21 @@ describe('Permission checker', () => {
   });
 
   it('allows Read in all modes', () => {
-    assert.equal(checkPermission('Read', { file_path: '/foo.ts' }, 'explore').action, 'allow');
-    assert.equal(checkPermission('Read', { file_path: '/foo.ts' }, 'normal').action, 'allow');
-    assert.equal(checkPermission('Read', { file_path: '/foo.ts' }, 'trust').action, 'allow');
+    const ws = process.cwd();
+    const inWorkspace = { file_path: `${ws}/foo.ts` };
+    assert.equal(checkPermission('Read', inWorkspace, 'explore', undefined, { workingDirectory: ws }).action, 'allow');
+    assert.equal(checkPermission('Read', inWorkspace, 'normal', undefined, { workingDirectory: ws }).action, 'allow');
+    assert.equal(checkPermission('Read', inWorkspace, 'trust', undefined, { workingDirectory: ws }).action, 'allow');
   });
 
   it('denies Write in explore mode', () => {
-    assert.equal(checkPermission('Write', { file_path: '/foo.ts' }, 'explore').action, 'deny');
+    const ws = process.cwd();
+    assert.equal(checkPermission('Write', { file_path: `${ws}/foo.ts` }, 'explore', undefined, { workingDirectory: ws }).action, 'deny');
   });
 
   it('allows Write in normal mode', () => {
-    assert.equal(checkPermission('Write', { file_path: '/foo.ts' }, 'normal').action, 'allow');
+    const ws = process.cwd();
+    assert.equal(checkPermission('Write', { file_path: `${ws}/foo.ts` }, 'normal', undefined, { workingDirectory: ws }).action, 'allow');
   });
 
   it('asks for Bash in normal mode', () => {

@@ -283,6 +283,7 @@ export function runAgentLoop(options: AgentLoopOptions): ReadableStream<string> 
             permissionContext: bypassPermissions ? undefined : {
               sessionId,
               permissionMode: (permissionMode || 'normal') as PermissionMode,
+              workingDirectory,
               emitSSE: (event) => {
                 controller.enqueue(formatSSE(event as SSEEvent));
               },

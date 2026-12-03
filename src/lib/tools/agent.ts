@@ -9,7 +9,7 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { getAgent, getSubAgents } from '../agent-registry';
 import { runAgentLoop } from '../agent-loop';
-import { assembleTools, PERMISSION_SAFE_TOOLS } from '../agent-tools';
+import { assembleTools, PERMISSION_SAFE_TOOLS, wrapWorkspaceBoundaryDenyOnly } from '../agent-tools';
 import {
   findSubagentRoute,
   getSubagentRoutingGuidance,
@@ -353,12 +353,27 @@ export function createAgentTool(ctx: {
         ? {
             sessionId: ctx.parentSessionId,
             permissionMode: (ctx.permissionMode || 'normal') as import('../permission-checker').PermissionMode,
+            workingDirectory: ctx.workingDirectory,
             emitSSE: ctx.emitSSE,
             abortSignal: childAbortController.signal,
             agentRunId,
+            agentName: agentDef.displayName,
             childSessionId,
           }
         : undefined;
+
+      // Fail closed (#687/#694): unless full-access bypass or an explicit
+      // read-only mode (explore/plan) was established by the parent, refuse to
+      // launch a sub-agent without an active permission approval channel.
+      const isExplicitReadOnlyMode = ctx.permissionMode === 'explore' || ctx.permissionMode === 'plan';
+      if (!ctx.bypassPermissions && !permissionContext && !isExplicitReadOnlyMode) {
+        return terminalResult(
+          'failed',
+          'SUBAGENT_PERMISSION_UNAVAILABLE: Parent permission context is missing; refusing to run sub-agent without approval controls.',
+          { code: 'CAPABILITY_UNAVAILABLE', retryable: false },
+        );
+      }
+
       const { tools: allTools, systemPrompts: childToolPrompts } = assembleTools({
         workingDirectory: ctx.workingDirectory,
         prompt: executionPrompt,
@@ -374,16 +389,19 @@ export function createAgentTool(ctx: {
       });
       // Inherit the parent's effective tool surface. Normal sessions keep the
       // existing permission wrapper (including child run attribution); the
-      // explicit full-access profile inherits the unwrapped surface. A direct
-      // caller that supplied neither fact stays on the historical safe-read
-      // fallback rather than accidentally gaining writes.
+      // explicit full-access profile inherits the unwrapped surface. Explicit
+      // read-only invocations without a permissionContext stay restricted to
+      // PERMISSION_SAFE_TOOLS AND still enforce the workspace boundary.
       const parentPolicyKnown = Boolean(permissionContext || ctx.bypassPermissions);
-      const inheritedTools = Object.fromEntries(
+      const rawInheritedTools = Object.fromEntries(
         Object.entries(allTools).filter(([name]) =>
           name !== 'Agent'
           && name !== 'codepilot_spawn_subagent'
           && (parentPolicyKnown || PERMISSION_SAFE_TOOLS.has(name))),
       );
+      const inheritedTools = parentPolicyKnown
+        ? rawInheritedTools
+        : wrapWorkspaceBoundaryDenyOnly(rawInheritedTools, ctx.workingDirectory);
       const subTools = filterTools(inheritedTools, agentDef.allowedTools, agentDef.disallowedTools);
 
       // Build system prompt

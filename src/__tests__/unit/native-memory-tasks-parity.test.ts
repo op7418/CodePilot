@@ -258,25 +258,32 @@ describe('Native list_tasks — runtime behaviour against session task fixtures'
 
   it('cancel_task falls back to durable DELETE when no session-only match', async () => {
     setSessionTasks([]); // empty
-    let durableDeleteCalled = false;
-    let deleteUrl = '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (globalThis as any).fetch = async (url: string, init?: RequestInit) => {
-      if (init?.method === 'DELETE') {
-        durableDeleteCalled = true;
-        deleteUrl = url;
-      }
-      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
-    };
+    const { createScheduledTask, listScheduledTasks } = await import('@/lib/db');
+    const created = createScheduledTask({
+      name: 'durable-only-task',
+      prompt: 'ping',
+      schedule_type: 'interval',
+      schedule_value: '1h',
+      kind: 'reminder',
+      next_run: new Date(Date.now() + 3600_000).toISOString(),
+      status: 'active',
+      priority: 'normal',
+      notify_on_complete: 1,
+      consecutive_errors: 0,
+      permanent: 0,
+    });
 
     const { createNotificationTools } = await import('@/lib/builtin-tools/notification');
     const tools = createNotificationTools({});
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const cancelTask = tools.codepilot_cancel_task as any;
-    const result = (await cancelTask.execute({ task_id: 'durable-only-id' }, {})) as string;
+    const result = (await cancelTask.execute({ task_id: created.id }, {})) as string;
 
-    assert.equal(durableDeleteCalled, true, 'durable DELETE must fire when no session-only match');
-    assert.match(deleteUrl, /\/api\/tasks\/durable-only-id$/);
+    assert.equal(
+      listScheduledTasks().some((t) => t.id === created.id),
+      false,
+      'durable task must be deleted in-process when no session-only match exists',
+    );
     assert.match(result, /cancelled/);
   });
 });

@@ -25,6 +25,13 @@ export async function register() {
     const { consumeProviderSecretEnvironment } = await import('@/lib/provider-secret-crypto');
     consumeProviderSecretEnvironment();
 
+    // Consume the per-launch local API token from its one-shot 0600 file into
+    // process-global memory, unlink the file, and remove the file-path env var.
+    // CODEPILOT_REQUIRE_API_TOKEN stays in process.env so fail-closed 403 holds
+    // across any execution context.
+    const { consumeLocalApiTokenEnvironment } = await import('@/lib/local-api-token');
+    consumeLocalApiTokenEnvironment();
+
     if (process.env.NODE_ENV !== 'development') {
       // Initialize Sentry for server-side error capture (respects opt-out marker file)
       const fs = await import('fs');

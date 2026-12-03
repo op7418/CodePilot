@@ -34,6 +34,8 @@
 | 19 | Composer 加载旧 `ask` row 时只显示保守 default + legacy marker，不自动写库；只有用户显式切档才 canonicalize。未知 mode/profile fail closed 到 default 并保留 breadcrumb | `composer-access-level.ts` + `ChatPermissionSelector.tsx` |
 | 20 | UI 切换权限档位必须在一个请求中提交 mode/profile pair；session API 在任何写入前同时校验两个字段。不得用两个独立 PATCH 制造短暂的 `plan+full_access` 或 stale profile 组合 | `ChatPermissionSelector.tsx` + `api/chat/sessions/[id]/route.ts` |
 | 21 | Browser 网页权限与 Agent/Runtime permission profile 完全分离。guest 的 permission check/request 当前默认全部拒绝；Composer 的 full access、auto review 或“请求批准”不得改变网页摄像头、定位、通知、剪贴板或下载策略 | Electron browser Session + BrowserPanel |
+| 22 | Native Runtime 权限检查器不放宽任何 glob shell 命令（`git *` / `npm *` / `cat *` 等）；仅单命令 + 纯字符白名单极窄只读命令（`pwd` / 工作区内 `ls`）可自动放行，其余 `normal` 一律 `ask`、`explore` 一律 `deny`。`Read`/`Write`/`Edit`/`Grep`/`Glob` 在 `wrapWithPermissions` 中先于 `PERMISSION_SAFE_TOOLS` 短路执行 `realpath` 工作区边界硬检查（缺 `workingDirectory` 亦 `ask`，无审批通道的 `plan`/只读工具越界直接拒绝）。写入任意层级 `.git/**`、`.mcp.json`、`.claude/**`、`CLAUDE.md`、`AGENTS.md`、`.github/workflows/**`、`package.json` 等敏感配置（大小写不敏感）强制 `ask`。「本会话允许」与 `explore` 下的会话规则均不得覆盖硬检查或把 `deny` 改写为 `allow` | `src/lib/permission-checker.ts` + `src/lib/agent-tools.ts` |
+| 23 | 双 Runtime 子代理审批 fail-closed：Claude managed child 除 `plan` / `allowDangerouslySkipPermissions` 外缺少 `canUseTool` 或 `permissionAttribution` 时直接拒绝启动；Native 子代理除 `bypassPermissions` 与显式只读模式外缺少 `permissionContext` 直接拒绝启动，不得静默退回无审批执行 | `src/lib/claude-subagent-mcp.ts` + `src/lib/tools/agent.ts` |
 
 ## 改动检查表
 
@@ -100,6 +102,7 @@
 | Skills Marketplace loopback + 同源 JSON、闭合输入和 shell-free argv | `skills-marketplace-security.test.ts` |
 | Composer 四档映射、legacy ask 与 capability degraded | `composer-access-level.test.ts` |
 | Browser 网页权限与 Agent 权限隔离、默认拒绝 source pin | `browser-surface-security.test.ts` + `electron-main-security.test.ts` |
+| Native 权限白名单、5 工具工作区边界、敏感写入清单、硬检查优先于会话放行、双 Runtime 子代理 fail-closed | `permission-checker-security.test.ts` |
 
 ## 设计决策日志
 

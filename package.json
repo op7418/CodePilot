@@ -17,7 +17,7 @@
   "description": "A multi-model AI agent desktop client",
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -H 127.0.0.1",
     "prebuild": "node scripts/assert-next-build-safe.mjs",
     "build": "next build",
     "start": "next start",
@@ -35,7 +35,7 @@
     "lint:hooks": "node scripts/lint-hooks.mjs",
     "lint:docs-drift": "node scripts/lint-docs-drift.mjs",
     "prepare": "node -e \"try{require('husky')()}catch(e){}\"",
-    "electron:dev": "node scripts/build-electron-dev.mjs && concurrently -k -n next,esbuild,electron \"next dev\" \"node scripts/build-electron-dev.mjs --watch\" \"node scripts/start-electron-dev.mjs\"",
+    "electron:dev": "node scripts/build-electron-dev.mjs && concurrently -k -n next,esbuild,electron \"next dev -H 127.0.0.1\" \"node scripts/build-electron-dev.mjs --watch\" \"node scripts/start-electron-dev.mjs\"",
     "electron:build": "node scripts/prepare-macos-universal-runtime.mjs && node scripts/clean-electron-build.mjs && next build && node scripts/build-electron.mjs",
     "sentry:sourcemaps:verify": "node scripts/sentry-source-maps.mjs --verify",
     "sentry:sourcemaps:upload": "node scripts/sentry-source-maps.mjs --upload",

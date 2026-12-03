@@ -229,7 +229,7 @@ export async function processMessage(
     if (resolvedProvider && resolved.protocol) {
       const modelLower = (effectiveModel || '').toLowerCase();
       const isAnthropicModel = modelLower.includes('claude') || ['sonnet', 'opus', 'haiku'].includes(modelLower);
-      const isNonAnthropicProtocol = !['anthropic', 'openai-compatible', 'openrouter'].includes(resolved.protocol);
+      const isNonAnthropicProtocol = !['anthropic', 'openai-compatible', 'openrouter', 'bedrock', 'vertex'].includes(resolved.protocol);
       if (isAnthropicModel && isNonAnthropicProtocol) {
         const errMsg = `Provider "${resolvedProvider.name}" uses ${resolved.protocol} protocol but model "${effectiveModel}" is an Anthropic model. Please configure the correct provider for this bridge channel.`;
         console.error(`[conversation-engine] ${errMsg}`);

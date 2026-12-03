@@ -2,6 +2,8 @@ import { NextRequest } from 'next/server';
 import fs from 'fs/promises';
 import { createReadStream, statSync } from 'fs';
 import path from 'path';
+import { assertRealPathInBase, FileIOError } from '@/lib/files';
+import { buildSafeFileResponseHeaders } from '@/lib/safe-file-response';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -50,30 +52,25 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  // Security: only allow files within the canonical .codepilot-media directory.
-  // Use path.resolve to canonicalize, then verify it starts with the real media dir.
+  // Security: symlink-aware realpath containment within the canonical .codepilot-media directory.
   const resolved = path.resolve(filePath);
   const { resolveCodePilotDataDir } = await import('@/lib/codepilot-data-dir');
   const canonicalMediaDir = path.resolve(resolveCodePilotDataDir(), '.codepilot-media');
-  if (!resolved.startsWith(canonicalMediaDir + path.sep) && resolved !== canonicalMediaDir) {
-    return new Response(JSON.stringify({ error: 'Access denied' }), {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-
+  let realTarget: string | null;
   try {
-    await fs.access(resolved);
-  } catch {
-    return new Response(JSON.stringify({ error: 'File not found' }), {
-      status: 404,
+    realTarget = await assertRealPathInBase(resolved, canonicalMediaDir);
+  } catch (err) {
+    const notFound = err instanceof FileIOError && err.code === 'not_found';
+    return new Response(JSON.stringify({ error: notFound ? 'File not found' : 'Access denied' }), {
+      status: notFound ? 404 : 403,
       headers: { 'Content-Type': 'application/json' },
     });
   }
+  const safePath = realTarget ?? resolved;
 
-  const ext = path.extname(resolved).toLowerCase();
+  const ext = path.extname(safePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-  const stat = statSync(resolved);
+  const stat = statSync(safePath);
   const fileSize = stat.size;
 
   // Handle Range requests for video/audio seeking
@@ -85,7 +82,7 @@ export async function GET(request: NextRequest) {
       const end = match[2] ? parseInt(match[2], 10) : fileSize - 1;
       const chunkSize = end - start + 1;
 
-      const stream = createReadStream(resolved, { start, end });
+      const stream = createReadStream(safePath, { start, end });
       const readable = new ReadableStream({
         start(controller) {
           stream.on('data', (chunk: Buffer | string) => {
@@ -101,26 +98,24 @@ export async function GET(request: NextRequest) {
 
       return new Response(readable, {
         status: 206,
-        headers: {
-          'Content-Type': contentType,
+        headers: buildSafeFileResponseHeaders(safePath, contentType, {
           'Content-Range': `bytes ${start}-${end}/${fileSize}`,
           'Content-Length': String(chunkSize),
           'Accept-Ranges': 'bytes',
           'Cache-Control': 'public, max-age=31536000, immutable',
-        },
+        }),
       });
     }
   }
 
   // Full file response for images and non-range requests
-  const buffer = await fs.readFile(resolved);
+  const buffer = await fs.readFile(safePath);
 
   return new Response(buffer, {
-    headers: {
-      'Content-Type': contentType,
+    headers: buildSafeFileResponseHeaders(safePath, contentType, {
       'Content-Length': String(fileSize),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'public, max-age=31536000, immutable',
-    },
+    }),
   });
 }

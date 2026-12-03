@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { isWindows, getExpandedPath } from './platform';
+import { isWindows, getExpandedPath, findExecutablesInPathWindows } from './platform';
 import { CLI_TOOLS_CATALOG, EXTRA_WELL_KNOWN_BINS } from './cli-tools-catalog';
 import type { CliToolRuntimeInfo, CliToolDefinition } from '@/types';
 
@@ -19,14 +19,17 @@ export async function detectCliTool(tool: CliToolDefinition): Promise<CliToolRun
 
   for (const bin of tool.binNames) {
     try {
-      // Find binary path
-      const whichCmd = isWindows ? 'where' : '/usr/bin/which';
-      const { stdout: binPath } = await execFileAsync(whichCmd, [bin], {
-        timeout: 5000,
-        env,
-        shell: isWindows,
-      });
-      const resolvedPath = binPath.trim().split(/\r?\n/)[0]?.trim();
+      // Find binary path (pure-Node PATH scan on Windows avoids GBK `where` — #691)
+      let resolvedPath: string | undefined;
+      if (isWindows) {
+        resolvedPath = findExecutablesInPathWindows(bin, expandedPath)[0];
+      } else {
+        const { stdout: binPath } = await execFileAsync('/usr/bin/which', [bin], {
+          timeout: 5000,
+          env,
+        });
+        resolvedPath = binPath.trim().split(/\r?\n/)[0]?.trim();
+      }
       if (!resolvedPath) continue;
 
       // Get version
@@ -81,13 +84,16 @@ async function detectBinary(id: string, bin: string): Promise<CliToolRuntimeInfo
   const env = { ...process.env, PATH: expandedPath };
 
   try {
-    const whichCmd = isWindows ? 'where' : '/usr/bin/which';
-    const { stdout: binPath } = await execFileAsync(whichCmd, [bin], {
-      timeout: 3000,
-      env,
-      shell: isWindows,
-    });
-    const resolvedPath = binPath.trim().split(/\r?\n/)[0]?.trim();
+    let resolvedPath: string | undefined;
+    if (isWindows) {
+      resolvedPath = findExecutablesInPathWindows(bin, expandedPath)[0];
+    } else {
+      const { stdout: binPath } = await execFileAsync('/usr/bin/which', [bin], {
+        timeout: 3000,
+        env,
+      });
+      resolvedPath = binPath.trim().split(/\r?\n/)[0]?.trim();
+    }
     if (!resolvedPath) {
       return { id, status: 'not_installed', version: null, binPath: null };
     }

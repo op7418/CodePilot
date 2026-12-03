@@ -5,6 +5,7 @@ import os from 'os';
 import type { MCPServerConfig, ErrorResponse, SuccessResponse } from '@/types';
 import { invalidateMcpCache } from '@/lib/mcp-loader';
 import { disconnectServer } from '@/lib/mcp-connection-manager';
+import { validateLocalRouteRequest } from '@/lib/local-request-guard';
 
 function getSettingsPath(): string {
   return path.join(os.homedir(), '.claude', 'settings.json');
@@ -33,9 +34,19 @@ function writeJsonFile(filePath: string, data: Record<string, unknown>): void {
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ name: string }> }
 ): Promise<NextResponse<SuccessResponse | ErrorResponse>> {
+  const guard = validateLocalRouteRequest(request, {
+    requireJson: false,
+    requireOrigin: true,
+    allowFetchSiteNone: false,
+    allowMissingOriginWithValidToken: true,
+    enforceAppToken: true,
+  });
+  if (!guard.ok) {
+    return NextResponse.json({ error: guard.error }, { status: guard.status });
+  }
   try {
     const { name } = await params;
     const serverName = decodeURIComponent(name);

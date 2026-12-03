@@ -44,6 +44,122 @@ export function isContext1mBetaModelId(rawId: string | undefined): boolean {
   return /claude-(?:sonnet|opus)-4(?:[-.]6|-20250514)(?![0-9])/i.test(rawId);
 }
 
+export interface VerifiedEffortCapability {
+  supportsEffort: true;
+  supportedEffortLevels: string[];
+  effortNoteKey: string;
+}
+
+export interface GlmEndpointContext {
+  presetKey?: string;
+  baseUrl?: string;
+}
+
+/**
+ * Returns true ONLY for verified Zhipu GLM Coding Plan presets or official
+ * Zhipu endpoints (`bigmodel.cn` / `z.ai`). Third-party aggregators/gateways
+ * (DashScope, Qwen token plan, TokenDance, custom proxies) must return false
+ * so CodePilot never fabricates effort support on unverified endpoints.
+ */
+export function isZhipuGlmEndpoint(ctx?: GlmEndpointContext): boolean {
+  if (!ctx) return false;
+  if (ctx.presetKey === 'glm-cn' || ctx.presetKey === 'glm-global') {
+    return true;
+  }
+  if (!ctx.baseUrl) return false;
+  try {
+    const hostname = new URL(ctx.baseUrl.trim()).hostname.toLowerCase();
+    return (
+      hostname === 'bigmodel.cn'
+      || hostname.endsWith('.bigmodel.cn')
+      || hostname === 'z.ai'
+      || hostname.endsWith('.z.ai')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verified GLM-5.x effort capabilities on official Zhipu Anthropic-compatible /
+ * Claude Code endpoints (#640). Matches ONLY explicitly verified GLM-5.2 and
+ * GLM-5.3 / GLM-5.3-Flash model IDs AND ONLY when the provider/env endpoint is
+ * verified to be Zhipu (`isZhipuGlmEndpoint`).
+ *
+ * Non-Zhipu providers and unknown models intentionally return `null` so the UI
+ * never fabricates effort support for unverified models or gateways.
+ */
+export function resolveVerifiedGlm5AnthropicEffort(
+  modelIds: readonly (string | undefined)[],
+  endpoint?: GlmEndpointContext,
+): VerifiedEffortCapability | null {
+  if (!isZhipuGlmEndpoint(endpoint)) return null;
+  for (const rawId of modelIds) {
+    if (!rawId) continue;
+    const trimmed = rawId.trim();
+    if (/(?:^|\/)glm-5\.3(?:-flash)?(?:\[1m\])?$/i.test(trimmed)) {
+      return {
+        supportsEffort: true,
+        supportedEffortLevels: ['low', 'high', 'max'],
+        effortNoteKey: 'messageInput.effort.note.glmCodePlan',
+      };
+    }
+    if (/(?:^|\/)glm-5\.2(?:\[1m\])?$/i.test(trimmed)) {
+      return {
+        supportsEffort: true,
+        supportedEffortLevels: ['high', 'max'],
+        effortNoteKey: 'messageInput.effort.note.glmTwoTier',
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Apply verified Zhipu GLM-5.x effort metadata to an `env` SDK model entry
+ * ONLY when `supportsEffort` is absent (`undefined`) and the effective `env`
+ * endpoint is Zhipu. An explicit `supportsEffort: false` from the SDK is
+ * preserved verbatim (never overridden to true).
+ */
+export function applyVerifiedEnvSdkModelEffort<
+  T extends {
+    value: string;
+    supportsEffort?: boolean;
+    supportedEffortLevels?: string[];
+  },
+>(
+  sdkModel: T,
+  opts: { upstreamModelId?: string; envBaseUrl?: string },
+): {
+  supportsEffort?: boolean;
+  supportedEffortLevels?: string[];
+  effortNoteKey?: string;
+} {
+  if (sdkModel.supportsEffort !== undefined) {
+    return {
+      supportsEffort: sdkModel.supportsEffort,
+      supportedEffortLevels: sdkModel.supportedEffortLevels,
+    };
+  }
+  const verifiedGlm = resolveVerifiedGlm5AnthropicEffort(
+    [sdkModel.value, opts.upstreamModelId],
+    { baseUrl: opts.envBaseUrl },
+  );
+  if (!verifiedGlm) {
+    return {
+      supportsEffort: sdkModel.supportsEffort,
+      supportedEffortLevels: sdkModel.supportedEffortLevels,
+    };
+  }
+  return {
+    supportsEffort: verifiedGlm.supportsEffort,
+    supportedEffortLevels: sdkModel.supportedEffortLevels?.length
+      ? sdkModel.supportedEffortLevels
+      : verifiedGlm.supportedEffortLevels,
+    effortNoteKey: verifiedGlm.effortNoteKey,
+  };
+}
+
 function isContext1mBetaModel(modelIds: string[]): boolean {
   return modelIds.some(isContext1mBetaModelId);
 }
