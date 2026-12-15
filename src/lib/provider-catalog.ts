@@ -684,7 +684,7 @@ export const VENDOR_PRESETS: VendorPreset[] = [
     fields: ['api_key'],
     iconKey: 'server',
     meta: {
-      apiKeyUrl: 'https://www.atlascloud.ai/console/api-keys',
+      apiKeyUrl: 'https://www.atlascloud.ai/console/api-keys?utm_source=github&utm_medium=link&utm_campaign=CodePilot',
       docsUrl: 'https://api.atlascloud.ai/v1',
       billingModel: 'pay_as_you_go',
     },
