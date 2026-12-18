@@ -176,6 +176,17 @@ describe('walkContextUsage — baseline + capacity capture', () => {
 });
 
 describe('walkContextUsage normalized input accounting', () => {
+  it('uses the same input baseline before and after Codex persistence', () => {
+    const live = { input_tokens: 120000, cache_read_input_tokens: 119000, output_tokens: 10,
+      context_accounting: { producedBy: 'codex_runtime' } };
+    const saved = { ...live, normalized: { schemaVersion: 2, uncachedInputTokens: 1000 } };
+    for (const usage of [live, saved, live]) {
+      const result = walkContextUsage([{ role: 'assistant', token_usage: JSON.stringify(usage) }]);
+      assert.equal(result.baseline?.used, 120000);
+      assert.equal(result.baseline?.cacheReadTokens, 119000);
+    }
+  });
+
   function baseline(input: number, read: number, write: number, normalized: unknown) {
     return walkContextUsage([{ role: 'assistant', token_usage: JSON.stringify({
       input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write,
