@@ -95,7 +95,14 @@ export function walkContextUsage(messages: readonly MinimalMessageForUsage[]): C
     const cacheRead = (usage.cache_read_input_tokens as number) || 0;
     const cacheCreation = (usage.cache_creation_input_tokens as number) || 0;
     const outputTokens = (usage.output_tokens as number) || 0;
-    const used = inputTokens + cacheRead + cacheCreation;
+    // Codex includes cache hits in input_tokens; Claude reports them separately.
+    // Use the same v2 non-cached input bucket as the usage dashboard.
+    const normalized = usage.normalized as { schemaVersion?: unknown; uncachedInputTokens?: unknown } | undefined;
+    const uncached = normalized?.schemaVersion === 2 ? normalized.uncachedInputTokens : undefined;
+    const baseInput = typeof uncached === 'number' && Number.isFinite(uncached) && uncached >= 0
+      ? uncached
+      : inputTokens;
+    const used = baseInput + cacheRead + cacheCreation;
 
     // Capture context_window from THIS record before deciding to skip.
     // Newest wins; once set, later (older) iterations don't overwrite.
