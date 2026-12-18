@@ -174,3 +174,45 @@ describe('walkContextUsage — baseline + capacity capture', () => {
     assert.equal(r.baseline!.used, 7000);
   });
 });
+
+describe('walkContextUsage normalized input accounting', () => {
+  it('uses the same input baseline before and after Codex persistence', () => {
+    const live = { input_tokens: 120000, cache_read_input_tokens: 119000, output_tokens: 10,
+      context_accounting: { producedBy: 'codex_runtime' } };
+    const saved = { ...live, normalized: { schemaVersion: 2, uncachedInputTokens: 1000 } };
+    for (const usage of [live, saved, live]) {
+      const result = walkContextUsage([{ role: 'assistant', token_usage: JSON.stringify(usage) }]);
+      assert.equal(result.baseline?.used, 120000);
+      assert.equal(result.baseline?.cacheReadTokens, 119000);
+    }
+  });
+
+  function baseline(input: number, read: number, write: number, normalized: unknown) {
+    return walkContextUsage([{ role: 'assistant', token_usage: JSON.stringify({
+      input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write,
+      output_tokens: 10, context_window: 258400, normalized,
+    }) }]).baseline;
+  }
+
+  it('counts Codex cached input once and preserves cache and output details', () => {
+    const usage = baseline(120000, 119000, 0, {
+      schemaVersion: 2, runtimeId: 'codex_runtime', uncachedInputTokens: 1000, cacheReadInputTokens: 119000,
+    });
+    assert.equal(usage?.used, 120000);
+    assert.equal(usage?.cacheReadTokens, 119000);
+    assert.equal(usage?.outputTokens, 10);
+    assert.equal(usage?.sdkContextWindow, 258400);
+  });
+
+  it('supports fully cached turns and additive Claude usage', () => {
+    assert.equal(baseline(500, 500, 0, { schemaVersion: 2, uncachedInputTokens: 0 })?.used, 500);
+    assert.equal(baseline(20, 30, 40, { schemaVersion: 2, uncachedInputTokens: 20 })?.used, 90);
+  });
+
+  it('preserves legacy accounting for missing or invalid normalized input', () => {
+    for (const value of [undefined, null, -1, '10']) {
+      assert.equal(baseline(20, 30, 40, { schemaVersion: 2, uncachedInputTokens: value })?.used, 90);
+    }
+    assert.equal(baseline(20, 30, 40, undefined)?.used, 90);
+  });
+});
