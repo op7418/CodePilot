@@ -99,9 +99,14 @@ export function walkContextUsage(messages: readonly MinimalMessageForUsage[]): C
     // Use the same v2 non-cached input bucket as the usage dashboard.
     const normalized = usage.normalized as { schemaVersion?: unknown; uncachedInputTokens?: unknown } | undefined;
     const uncached = normalized?.schemaVersion === 2 ? normalized.uncachedInputTokens : undefined;
-    const baseInput = typeof uncached === 'number' && Number.isFinite(uncached) && uncached >= 0
-      ? uncached
-      : inputTokens;
+    // Live Codex result events can arrive before normalization on persistence.
+    const accounting = usage.context_accounting as { producedBy?: unknown } | undefined;
+    let baseInput = inputTokens;
+    if (typeof uncached === 'number' && Number.isFinite(uncached) && uncached >= 0) {
+      baseInput = uncached;
+    } else if (accounting?.producedBy === 'codex_runtime' && inputTokens >= cacheRead && cacheRead >= 0) {
+      baseInput = inputTokens - cacheRead;
+    }
     const used = baseInput + cacheRead + cacheCreation;
 
     // Capture context_window from THIS record before deciding to skip.
