@@ -62,8 +62,39 @@ MCP 服务器连接后，它提供的工具会自动对 Claude 可用。Claude �
 | `@modelcontextprotocol/server-github` | GitHub 集成 |
 | `@modelcontextprotocol/server-slack` | Slack 集成 |
 | `@anthropic-ai/mcp-server-fetch` | 网页抓取 |
+| `https://kling.ai/mcp/plugin` | 可灵 AI 视频 / 图像 / 音频生成（海外 Global 站） |
+| `https://klingai.com/mcp/plugin` | 可灵 AI 视频 / 图像 / 音频生成（国内 CN 站） |
 
 更多 MCP 服务器可在 [MCP 官方仓库](https://github.com/modelcontextprotocol/servers) 和社区中找到。
+
+### 示例：连接 OAuth 2.1 托管 Remote MCP（可灵 AI / Kling AI）
+
+可灵 AI 提供官方 Streamable HTTP Remote MCP 服务端点，支持 OAuth 2.1（PKCE + DCR 动态注册，无需手动配置静态 API Key）：
+
+- **国内版（China Mainland）：** `https://klingai.com/mcp/plugin`
+- **海外版（Global）：** `https://kling.ai/mcp/plugin`
+
+在 **JSON 编辑器** 中推荐通过 `mcp-remote` 以 `stdio` 方式桥接，以便在各运行时中稳定唤起浏览器完成 OAuth 授权登录：
+
+```json
+{
+  "mcpServers": {
+    "kling-ai": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://klingai.com/mcp/plugin",
+        "--transport",
+        "http-only"
+      ]
+    }
+  }
+}
+```
+
+使用海外版账号时，将上述 URL 替换为 `https://kling.ai/mcp/plugin`；对于原生支持 Streamable HTTP OAuth 2.1 或携带 Bearer Token 的运行时，也可直接使用 `"type": "http"` 指向对应区域端点。
 
 ## 故障排除
 
