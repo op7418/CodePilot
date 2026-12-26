@@ -62,8 +62,39 @@ You can view the specific tool list for each server on the MCP page.
 | `@modelcontextprotocol/server-github` | GitHub integration |
 | `@modelcontextprotocol/server-slack` | Slack integration |
 | `@anthropic-ai/mcp-server-fetch` | Web fetching |
+| `https://kling.ai/mcp/plugin` | Kling AI video, image & audio generation (Global) |
+| `https://klingai.com/mcp/plugin` | Kling AI video, image & audio generation (China Mainland) |
 
 More MCP servers can be found in the [official MCP repository](https://github.com/modelcontextprotocol/servers) and the community.
+
+### Example: Hosted Remote MCP with OAuth 2.1 (Kling AI)
+
+Kling AI provides official Streamable HTTP Remote MCP endpoints with OAuth 2.1 (PKCE + Dynamic Client Registration, no static API key required):
+
+- **Global:** `https://kling.ai/mcp/plugin`
+- **China Mainland:** `https://klingai.com/mcp/plugin`
+
+Use `mcp-remote` in the **JSON Editor** so interactive OAuth login works consistently across runtimes:
+
+```json
+{
+  "mcpServers": {
+    "kling-ai": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://kling.ai/mcp/plugin",
+        "--transport",
+        "http-only"
+      ]
+    }
+  }
+}
+```
+
+For China Mainland accounts, replace the endpoint URL with `https://klingai.com/mcp/plugin`. Runtimes that support OAuth 2.1 directly over Streamable HTTP (or use a static Bearer token) can also point `"type": "http"` directly at the regional `/mcp/plugin` URL.
 
 ## Troubleshooting
 
